@@ -155,6 +155,7 @@ def fallback_summary(top_projects: list) -> str:
 def generate_summary(
     job_description: str,
     top_projects: list,
+    experience: list | None = None,
 ):
     profile = load_profile()
     skills = load_skills()
@@ -166,6 +167,12 @@ def generate_summary(
         job_description=(job_description or "").strip()
         or "No specific job description provided.",
     )
+
+    if experience:
+        prompt += (
+            "\n\nSAVED EXPERIENCE (facts only, do not exaggerate):\n"
+            + json.dumps(experience, indent=2, ensure_ascii=False)
+        )
 
     for attempt in range(MAX_ATTEMPTS):
         summary = analyze(prompt, max_output_tokens=1000).strip()

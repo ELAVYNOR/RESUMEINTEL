@@ -78,98 +78,88 @@ def _parse_highlights(response: str) -> list:
 def rewrite_project(
     job_description: str,
     project: dict,
-    analysis: dict | None = None,
-    retrieved_evidence: list[str] | None = None,
-    max_reflection_turns: int = 2,
-):
-    analysis = analysis or {}
+    analysis: dict,
+    evidence: list[str],
+    critiques: list[str],
+) -> list:
+    """Write ONE draft. The graph's critic node validates it."""
     project_data = {
         "title": proper_case(project.get("title", "")),
         "technologies": project.get("technologies", []),
         "highlights": project.get("highlights", []),
         "architecture": project.get("architecture", ""),
         "metrics": project.get("metrics", []),
-        "matched_evidence_chunks": retrieved_evidence or [],
+        "matched_evidence_chunks": evidence,
     }
-
-    keywords_str = ", ".join(usable_keywords(project, analysis)) or "(none)"
-    project_json = json.dumps(project_data, indent=1, ensure_ascii=False)
-
-    bullets = []
-    critiques = []
-
-    for attempt in range(max_reflection_turns):
-        critique_block = ""
-        if critiques:
-            critique_block = (
-                "PREVIOUS DRAFT REJECTED — FIX THESE ISSUES:\n- "
-                + "\n- ".join(critiques)
-            )
-
-        prompt = PROJECT_REWRITE_PROMPT.format(
-            keywords=keywords_str,
-            critique_block=critique_block,
-            job_description=job_description,
-            project=project_json,
+    critique_block = ""
+    if critiques:
+        critique_block = (
+            "PREVIOUS DRAFT REJECTED - FIX THESE ISSUES:\n- "
+            + "\n- ".join(critiques)
         )
-
-        try:
-            raw_bullets = _parse_highlights(
-                analyze(prompt, json_mode=True, max_output_tokens=700)
-            )
-            bullets, critiques = validate_bullets(raw_bullets, project, analysis)
-            if len(bullets) == MAX_BULLETS:
-                break
-        except (RuntimeError, ValueError, json.JSONDecodeError) as err:
-            critiques = [f"JSON parse/API error: {err}"]
-
-    if len(bullets) < MAX_BULLETS:
-        for extra in fallback_bullets(project):
-            if extra not in bullets:
-                bullets.append(extra)
-            if len(bullets) == MAX_BULLETS:
-                break
-
-    return {
-        "title": proper_case(project.get("title", "")),
-        "highlights": bullets,
-        "display_technologies": display_technologies(project, analysis),
-        "reflection_attempts": attempt + 1,
-    }
+    prompt = PROJECT_REWRITE_PROMPT.format(
+        keywords=", ".join(usable_keywords(project, analysis)) or "(none)",
+        critique_block=critique_block,
+        job_description=job_description,
+        project=json.dumps(project_data, indent=1, ensure_ascii=False),
+    )
+    return _parse_highlights(analyze(prompt, json_mode=True, max_output_tokens=700))
 
 
-def rewrite_projects(
+def draft_projects(
     job_description: str,
-    top_projects: list,
-    analysis: dict | None = None,
-    evidence_map: dict[str, list[str]] | None = None,
-):
-    all_projects = load_projects()
-    evidence_map = evidence_map or {}
-    selected = []
-    for ranked in top_projects or []:
-        wanted = ranked.get("title") if isinstance(ranked, dict) else None
-        match = next(
-            (p for p in all_projects if isinstance(p, dict) and p.get("title") == wanted),
-            None,
-        )
-        if match is not None:
-            selected.append(match)
-
-    with ThreadPoolExecutor(max_workers=max(1, len(selected))) as pool:
-        futures = [
-            pool.submit(
+    projects: list,
+    analysis: dict,
+    evidence_map: dict,
+    critiques: dict,
+) -> tuple[dict, dict]:
+    """Draft the given projects in parallel. Returns (drafts, errors) by title."""
+    drafts, errors = {}, {}
+    if not projects:
+        return drafts, errors
+    with ThreadPoolExecutor(max_workers=len(projects)) as pool:
+        futures = {
+            project["title"]: pool.submit(
                 with_context(rewrite_project),
                 job_description,
                 project,
                 analysis,
-                evidence_map.get(project.get("title", ""), []),
+                evidence_map.get(project["title"], []),
+                critiques.get(project["title"], []),
             )
-            for project in selected
-        ]
-        results = [future.result() for future in futures]
+            for project in projects
+        }
+        for title, future in futures.items():
+            try:
+                drafts[title] = future.result()
+            except (RuntimeError, ValueError) as err:
+                errors[title] = [f"JSON parse/API error: {err}"]
+    return drafts, errors
 
-    return [
-        {**project, **result}
-        for project, result in zip(selected, results)
-    ]
+
+def rewrite_projects(job_description: str, top_projects: list, analysis: dict | None = None):
+    """Single pass with validation, used by /ai/rewrite-projects and scripts."""
+    analysis = analysis or {}
+    wanted = [r.get("title") for r in top_projects or [] if isinstance(r, dict)]
+    saved = {
+        str(p.get("title") or "").strip(): p
+        for p in (load_projects() or []) if isinstance(p, dict)
+    }
+    selected = [{**saved[t], "title": t} for t in wanted if t in saved]
+    drafts, _ = draft_projects(job_description, selected, analysis, {}, {})
+
+    results = []
+    for project in selected:
+        bullets, _ = validate_bullets(drafts.get(project["title"], []), project, analysis)
+        for extra in fallback_bullets(project):
+            if len(bullets) >= MAX_BULLETS:
+                break
+            if extra not in bullets:
+                bullets.append(extra)
+        results.append({
+            **project,
+            "title": proper_case(project["title"]),
+            "highlights": bullets,
+            "display_technologies": display_technologies(project, analysis),
+        })
+    return results

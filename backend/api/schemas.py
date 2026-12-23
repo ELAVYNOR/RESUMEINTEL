@@ -1,12 +1,14 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 ProfileType = Literal["fresher", "experienced"]
 
 
 class JobDescriptionRequest(BaseModel):
-    job_description: str
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    job_description: str = Field(..., min_length=30, max_length=15000)
 
 
 class ConfirmedResumeRequest(JobDescriptionRequest):

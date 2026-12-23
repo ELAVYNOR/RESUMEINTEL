@@ -75,24 +75,14 @@ def _is_temporary(message: str) -> bool:
 
 
 def _is_bad_argument(message: str) -> bool:
-    # Only retry-simper on errors that blame a request setting. An invalid
-    # API key or a malformed prompt is not a setting problem and must not
-    # downgrade anything — fail fast instead.
+    # Gemini's 400 is vague ("Request contains an invalid argument") and
+    # usually means an unsupported request setting (thinking config,
+    # response_mime_type). Retry simpler, but only for THIS call — an
+    # invalid API key must fail fast instead of retrying.
     upper = message.upper()
     if "API_KEY_INVALID" in upper or "API KEY" in upper:
         return False
-    if "INVALID_ARGUMENT" not in upper:
-        return False
-    return any(
-        hint in upper
-        for hint in (
-            "RESPONSE_MIME_TYPE",
-            "THINKING",
-            "MAX_OUTPUT_TOKENS",
-            "GENERATION_CONFIG",
-            "UNSUPPORTED",
-        )
-    )
+    return "INVALID_ARGUMENT" in upper
 
 
 def _gemini_analyze(

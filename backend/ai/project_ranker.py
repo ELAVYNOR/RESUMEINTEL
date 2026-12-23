@@ -243,6 +243,7 @@ def rank_projects(
     projects = load_projects()
 
     ranked: list[dict[str, Any]] = []
+    failures: list[Exception] = []
 
     for project in projects:
         if not isinstance(project, dict):
@@ -251,10 +252,11 @@ def rank_projects(
         if not title:
             continue
 
-        result = score_project(
-            job_description,
-            project
-        )
+        try:
+            result = score_project(job_description, project)
+        except (RuntimeError, ValueError) as error:
+            failures.append(error)
+            result = {"score": 0, "reason": "", "matched_skills": [], "matched_keywords": []}
 
         ranked.append({
             "title": title,
@@ -263,6 +265,10 @@ def rank_projects(
             "matched_skills": result["matched_skills"],
             "matched_keywords": result["matched_keywords"]
         })
+
+    # Every call failed (bad key, outage): report it instead of guessing.
+    if failures and len(failures) == len(ranked):
+        raise failures[0]
 
     ranked.sort(
         key=lambda x: (
