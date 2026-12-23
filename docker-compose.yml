@@ -14,7 +14,9 @@ services:
   frontend:
     build: ./frontend
     ports:
-      - "${APP_PORT:-8080}:80"
+      # Local mode has no API login (APP_MODE=local), so bind to localhost
+      # only. Do NOT publish this on 0.0.0.0 without APP_MODE=production.
+      - "127.0.0.1:${APP_PORT:-8080}:80"
     depends_on:
       - backend
     restart: unless-stopped

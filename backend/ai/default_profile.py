@@ -4,7 +4,7 @@ from backend.data.personal_loader import load_personal_data
 from backend.resume.engine import SKILL_CATEGORIES, get_enabled_skill_categories
 
 
-DEFAULT_TITLE_FALLBACK = "B.Tech Student (Artificial Intelligence & Machine Learning)"
+DEFAULT_TITLE_FALLBACK = "Software Engineer"
 
 CATEGORY_LABELS = {
     "languages": "Programming languages",

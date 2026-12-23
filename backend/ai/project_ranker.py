@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.ai.analyzer import analyze
+from backend.storage import docstore
 
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
@@ -173,8 +174,7 @@ def load_projects() -> list[dict[str, Any]]:
     Load all resume projects.
     """
 
-    with open(PROJECTS_FILE, "r", encoding="utf-8") as file:
-        return json.load(file)
+    return docstore.read(PROJECTS_FILE)
 
 
 def score_project(
@@ -211,14 +211,15 @@ def score_project(
             f"Invalid project ranking JSON: {str(e)}"
         )
 
-    # Validate score
+    # Validate score ("85%", "85.0" -> 85).
     score = result.get("score", 0)
 
-    if not isinstance(score, int):
-        try:
-            score = int(score)
-        except (TypeError, ValueError):
-            score = 0
+    if isinstance(score, str):
+        score = score.strip().rstrip("%").strip()
+    try:
+        score = int(float(score)) if not isinstance(score, int) else score
+    except (TypeError, ValueError):
+        score = 0
 
     result["score"] = max(0, min(100, score))
 
@@ -244,6 +245,11 @@ def rank_projects(
     ranked: list[dict[str, Any]] = []
 
     for project in projects:
+        if not isinstance(project, dict):
+            continue
+        title = str(project.get("title") or "").strip()
+        if not title:
+            continue
 
         result = score_project(
             job_description,
@@ -251,7 +257,7 @@ def rank_projects(
         )
 
         ranked.append({
-            "title": project["title"],
+            "title": title,
             "score": result["score"],
             "reason": result["reason"],
             "matched_skills": result["matched_skills"],
@@ -267,7 +273,7 @@ def rank_projects(
         reverse=True
     )
 
-    top_projects = ranked[:4]
+    top_projects = ranked[:3]
 
     return {
         "ranked_projects": ranked,

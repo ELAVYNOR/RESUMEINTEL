@@ -126,23 +126,24 @@ After changing `.env`: `docker compose up -d --force-recreate backend`.
 
 ## Local Development (without Docker)
 
-**Backend** (run from the project root):
+One-time setup (from the project root, with a virtual environment active):
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt pytest
-playwright install chromium
-cp .env.example .env            # add your API key
-uvicorn backend.main:app --reload --port 8000
+pip install -e .          # installs the `resumeai` command
+resumeai setup            # Python packages, Chromium, npm packages, .env
 ```
-
-**Frontend:**
+Then add your keys to `.env` and start everything with one command:
 ```bash
-cd frontend
-npm install
-npm run dev                     # http://localhost:5173
+resumeai start            # backend :8000 + frontend :5173, opens the browser
 ```
+`resumeai start -b` runs in the background (`resumeai stop` to stop), and
+`resumeai status` shows what is running. Options: `--port`, `--backend-port`,
+`--no-browser`, `--no-reload`.
 
-> The frontend calls the API on the same origin. For local development, add a Vite proxy for the backend routes in `frontend/vite.config.ts`, or run the full stack with Docker.
+Run the tests with `pip install -r requirements-dev.txt && pytest tests/`.
+
+> Storage: profile data lives in `data/` JSON files, or in PostgreSQL when a
+> database is configured (see `backend/storage/db.py`).
 
 ## Using the App
 

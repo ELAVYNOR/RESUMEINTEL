@@ -255,7 +255,7 @@ def highlight_html(html: str, keywords: list[str]) -> tuple[str, list[str]]:
         heading = section.find("h2")
         name = heading.get_text(strip=True).casefold() if heading else ""
 
-        if name == "summary":
+        if name in ("summary", "career objective", "professional summary"):
             for paragraph in section.find_all("p"):
                 bold_in_block(paragraph, prose=True)
 

@@ -11,19 +11,17 @@ from backend.resume.highlighter import highlight_html
 # DIRECTORIES
 # =========================================================
 
-OUTPUT_HTML = Path("generated/html")
-OUTPUT_CSS = Path("generated/css")
-OUTPUT_ASSETS = Path("generated/assets")
+from backend.security.config import is_production
+from backend.storage import photo as photo_store
+from backend.storage.paths import out_dir
 
 TEMPLATE_HTML = Path("templates/html")
 TEMPLATE_CSS = Path("templates/css")
 
-OUTPUT_HTML.mkdir(parents=True, exist_ok=True)
-OUTPUT_CSS.mkdir(parents=True, exist_ok=True)
-OUTPUT_ASSETS.mkdir(parents=True, exist_ok=True)
 
 env = Environment(
-    loader=FileSystemLoader(TEMPLATE_HTML)
+    loader=FileSystemLoader(TEMPLATE_HTML),
+    autoescape=True,
 )
 
 from datetime import datetime
@@ -66,11 +64,11 @@ def copy_css_assets(template_name):
 
         shutil.copy2(
             source,
-            OUTPUT_CSS / filename,
+            out_dir("css") / filename,
         )
 
     themes_source = TEMPLATE_CSS / "themes"
-    themes_output = OUTPUT_CSS / "themes"
+    themes_output = out_dir("css") / "themes"
 
     if themes_source.is_dir():
         shutil.copytree(
@@ -123,6 +121,21 @@ def find_profile_photo(assets_dir=None) -> Path:
 
 def copy_default_photo(photo_path=None):
     """Copy the profile photo into generated assets."""
+    if photo_path is None:
+        assets_have_photo = ASSETS_DIR.is_dir() and any(
+            f.is_file() and f.suffix.lower() in PHOTO_EXTENSIONS
+            for f in ASSETS_DIR.iterdir()
+        )
+        if is_production() or not assets_have_photo:
+            stored = photo_store.load()
+            if stored:
+                assets_out = out_dir("assets")
+                for old in assets_out.glob("photo.*"):
+                    old.unlink(missing_ok=True)
+                (assets_out / "photo.jpg").write_bytes(stored[0])
+                return "../assets/photo.jpg"
+            if is_production():
+                raise PhotoError("Upload your photo in the Profile section first.")
     source = Path(photo_path) if photo_path else find_profile_photo()
 
     if not source.is_file():
@@ -132,10 +145,11 @@ def copy_default_photo(photo_path=None):
     if extension not in PHOTO_EXTENSIONS:
         raise PhotoError("Unsupported photo format. Use .jpg or .png.")
 
-    for old in OUTPUT_ASSETS.glob("photo.*"):
+    assets_out = out_dir("assets")
+    for old in assets_out.glob("photo.*"):
         old.unlink(missing_ok=True)
 
-    destination = OUTPUT_ASSETS / f"photo{extension}"
+    destination = assets_out / f"photo{extension}"
 
     shutil.copy2(
         source,
@@ -156,6 +170,7 @@ def generate_html(
     photo_path=None,
     highlight_keywords=None,
     highlight_report=None,
+    profile_type="fresher",
 ):
     """Generate HTML using the selected resume template.
 
@@ -188,6 +203,7 @@ def generate_html(
         header["photo"] = copy_default_photo(photo_path)
 
     html = template.render(
+        profile_type=profile_type,
         header=header,
         summary=resume.summary,
         skills=resume.skills,
@@ -210,7 +226,7 @@ def generate_html(
         else "resume.html"
     )
 
-    output_file = OUTPUT_HTML / output_name
+    output_file = out_dir("html") / output_name
 
     output_file.write_text(
         html,

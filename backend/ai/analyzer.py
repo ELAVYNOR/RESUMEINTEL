@@ -12,7 +12,11 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai import types
 
+from fastapi import HTTPException
+
 from backend.ai.meta_client import meta_available, meta_generate, meta_settings
+from backend.security.request_keys import key_for
+from backend.security.config import is_production
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 load_dotenv(ROOT_DIR / ".env")
@@ -24,6 +28,11 @@ _client_lock = threading.Lock()
 
 def _get_client():
     global _client
+    if is_production():
+        api_key, _ = key_for("gemini")
+        if not api_key:
+            raise RuntimeError("No Gemini API key saved for this account.")
+        return genai.Client(api_key=api_key)
     with _client_lock:
         if _client is None:
             api_key = os.getenv("GOOGLE_API_KEY")
@@ -34,14 +43,15 @@ def _get_client():
 
 
 def _model() -> str:
+    if is_production():
+        _, saved_model = key_for("gemini")
+        if not saved_model:
+            raise RuntimeError("No Gemini model saved for this account.")
+        return saved_model
     model = os.getenv("GOOGLE_MODEL")
     if not model:
         raise RuntimeError("GOOGLE_MODEL not found in .env")
     return model
-
-
-_working_level = 0
-_level_lock = threading.Lock()
 
 
 def _config(json_mode: bool, max_output_tokens: int, level: int):
@@ -65,8 +75,24 @@ def _is_temporary(message: str) -> bool:
 
 
 def _is_bad_argument(message: str) -> bool:
+    # Only retry-simper on errors that blame a request setting. An invalid
+    # API key or a malformed prompt is not a setting problem and must not
+    # downgrade anything — fail fast instead.
     upper = message.upper()
-    return "INVALID_ARGUMENT" in upper or "400" in upper
+    if "API_KEY_INVALID" in upper or "API KEY" in upper:
+        return False
+    if "INVALID_ARGUMENT" not in upper:
+        return False
+    return any(
+        hint in upper
+        for hint in (
+            "RESPONSE_MIME_TYPE",
+            "THINKING",
+            "MAX_OUTPUT_TOKENS",
+            "GENERATION_CONFIG",
+            "UNSUPPORTED",
+        )
+    )
 
 
 def _gemini_analyze(
@@ -75,16 +101,15 @@ def _gemini_analyze(
     max_output_tokens: int = 1200,
 ) -> str:
     """Send one prompt to Gemini with compatible settings and retries."""
-    global _working_level
-
     client = _get_client()
     model = _model()
     started = time.perf_counter()
     temporary_retries = 0
+    # Compatibility level is per-call, never process-global: one user's bad
+    # key must not downgrade every other user's requests.
+    level = 0
 
     while True:
-        with _level_lock:
-            level = _working_level
         try:
             response = client.models.generate_content(
                 model=model,
@@ -102,11 +127,10 @@ def _gemini_analyze(
         except Exception as error:
             message = str(error)
             if _is_bad_argument(message) and level < 2:
-                with _level_lock:
-                    _working_level = max(_working_level, level + 1)
+                level += 1
                 log.warning(
                     "model rejected a setting (level %d), retrying simpler: %s",
-                    level,
+                    level - 1,
                     message[:150],
                 )
                 continue
@@ -135,6 +159,11 @@ def set_request_provider(name):
 
 
 def default_provider() -> str:
+    if is_production():
+        for name in PROVIDERS:
+            if key_for(name)[0]:
+                return name
+        return "gemini"
     value = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
     if value not in PROVIDERS:
         raise ValueError(f"LLM_PROVIDER must be gemini or meta, not '{value}'")
@@ -147,6 +176,14 @@ def active_provider() -> str:
 
 def provider_status() -> dict:
     """Return configured provider status without exposing API keys."""
+    if is_production():
+        g_key, g_model = key_for("gemini")
+        m_key, m_model = key_for("meta")
+        return {
+            "default": default_provider(),
+            "gemini": {"available": bool(g_key and g_model), "model": g_model},
+            "meta": {"available": bool(m_key and m_model), "model": m_model},
+        }
     gemini_model = os.getenv("GOOGLE_MODEL", "").strip()
     return {
         "default": default_provider(),
@@ -161,6 +198,8 @@ def provider_status() -> dict:
 @contextlib.contextmanager
 def use_provider(name):
     """Select a configured provider for the duration of one request."""
+    if name is None and is_production():
+        name = default_provider()
     if name is None:
         yield
         return
@@ -170,6 +209,8 @@ def use_provider(name):
 
     if not provider_status()[name]["available"]:
         label = "Meta" if name == "meta" else "Gemini"
+        if is_production():
+            raise HTTPException(status_code=412, detail={"code": "api_key_required", "provider": name, "message": f"Add your {label} API key to continue."})
         keys = "META_API_KEY and META_MODEL" if name == "meta" else "GOOGLE_API_KEY and GOOGLE_MODEL"
         raise ValueError(f"{label} is not set up. Add {keys} to the .env file.")
 
@@ -216,7 +257,7 @@ def analyze(
 ) -> str:
     """Send a prompt to the selected provider and return plain text."""
     primary = active_provider()
-    fallback = os.getenv("LLM_FALLBACK", "").strip().lower()
+    fallback = "" if is_production() else os.getenv("LLM_FALLBACK", "").strip().lower()
     started = time.perf_counter()
 
     try:

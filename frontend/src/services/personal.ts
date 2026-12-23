@@ -3,17 +3,32 @@ import axios from "axios";
 const API = "";
 
 export const getProfile = async () => {
-    return (await axios.get(API + "/personal")).data;
+    return (await axios.get(API + "/personal/")).data;
 };
 
 export const saveProfile = async (data:any) => {
-    return (await axios.put(API + "/personal", data)).data;
+    return (await axios.put(API + "/personal/", data)).data;
 };
 
 export const getSummary = async () => {
-    return (await axios.get(API + "/summary")).data;
+    return (await axios.get(API + "/summary/")).data;
 };
 
 export const saveSummary = async (data:any) => {
-    return (await axios.put(API + "/summary", data)).data;
+    return (await axios.put(API + "/summary/", data)).data;
 };
+
+// ---- profile photo (PNG or JPG, up to 5 MB) ----
+export const uploadPhoto = async (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return (await axios.post(API + "/personal/photo", form)).data;
+};
+
+export const deletePhoto = async () => {
+    return (await axios.delete(API + "/personal/photo")).data;
+};
+
+// "version" changes after every upload so the browser reloads the image.
+export const photoUrl = (version: number) =>
+    `${API}/personal/photo?v=${version}`;

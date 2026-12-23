@@ -4,6 +4,7 @@ const API = "";
 
 export type ResumeLevel = "Fresher" | "Junior";
 export type Provider = "gemini" | "meta";
+export type ProfileType = "fresher" | "experienced";
 
 export type ProviderInfo = { available: boolean; model: string };
 
@@ -21,12 +22,14 @@ export const getProviders = async (): Promise<ProviderStatus> => {
 export const generateResume = async (
   job_description: string,
   highlight: boolean = true,
-  provider?: Provider
+  provider?: Provider,
+  profile_type: ProfileType = "fresher"
 ) => {
   const res = await axios.post(`${API}/generate`, {
     job_description,
     highlight,
     provider,
+    profile_type,
   });
 
   return res.data;
@@ -36,20 +39,25 @@ export const generateResumeFromTitle = async (
   title: string,
   level: ResumeLevel = "Fresher",
   highlight: boolean = true,
-  provider?: Provider
+  provider?: Provider,
+  profile_type: ProfileType = "fresher"
 ) => {
   const res = await axios.post(`${API}/generate/title`, {
     title,
     level,
     highlight,
     provider,
+    profile_type,
   });
 
   return res.data;
 };
 
-export const generateDefaultResume = async (provider?: Provider) => {
-  const res = await axios.post(`${API}/generate/default`, { provider });
+export const generateDefaultResume = async (
+  provider?: Provider,
+  profile_type: ProfileType = "fresher"
+) => {
+  const res = await axios.post(`${API}/generate/default`, { provider, profile_type });
 
   return res.data;
 };

@@ -1,52 +1,48 @@
-from fastapi import APIRouter
 from pathlib import Path
-import json
+
+from fastapi import APIRouter, HTTPException
+
+from backend.storage import docstore
 
 router = APIRouter(prefix="/education", tags=["Education"])
 
 FILE = Path("data/personal/education.json")
 
 
+def _check_index(items, index: int) -> None:
+    if index < 0 or index >= len(items):
+        raise HTTPException(status_code=404, detail="Education entry not found.")
+
+
 @router.get("/")
 def get_education():
-    with open(FILE, "r") as f:
-        return json.load(f)
+    return docstore.read(FILE)
 
 
 @router.post("/")
 def add_education(data: dict):
-    with open(FILE, "r") as f:
-        education = json.load(f)
-
-    education.append(data)
-
-    with open(FILE, "w") as f:
-        json.dump(education, f, indent=4)
+    items = docstore.read(FILE)
+    items.append(data)
+    docstore.write(FILE, items)
 
     return {"message": "Education Added"}
 
 
 @router.put("/{index}")
 def update_education(index: int, data: dict):
-    with open(FILE, "r") as f:
-        education = json.load(f)
-
-    education[index] = data
-
-    with open(FILE, "w") as f:
-        json.dump(education, f, indent=4)
+    items = docstore.read(FILE)
+    _check_index(items, index)
+    items[index] = data
+    docstore.write(FILE, items)
 
     return {"message": "Education Updated"}
 
 
 @router.delete("/{index}")
 def delete_education(index: int):
-    with open(FILE, "r") as f:
-        education = json.load(f)
-
-    education.pop(index)
-
-    with open(FILE, "w") as f:
-        json.dump(education, f, indent=4)
+    items = docstore.read(FILE)
+    _check_index(items, index)
+    items.pop(index)
+    docstore.write(FILE, items)
 
     return {"message": "Education Deleted"}

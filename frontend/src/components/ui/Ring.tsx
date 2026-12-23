@@ -5,7 +5,7 @@ type Props = {
   value: number;
   size?: number;
   stroke?: number;
-  tone?: "accent" | "ok" | "warn";
+  tone?: "accent" | "ok" | "warn" | "danger";
   small?: boolean;
   children?: ReactNode;
 };
@@ -50,7 +50,7 @@ export default function Ring({
       </svg>
 
       <div className="ring__center">
-        {children ?? <span className="ring__number">{Math.round(safe)}%</span>}
+      {children ?? <span className="ring__number num">{Math.round(safe)}%</span>}
       </div>
     </div>
   );

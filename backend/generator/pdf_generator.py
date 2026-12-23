@@ -3,8 +3,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 
-OUTPUT_DIR = Path("generated/pdf")
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+from backend.storage.paths import out_dir
 
 PAGE_MARGIN_MM = 9
 USABLE_HEIGHT_PX = int((297 - 2 * PAGE_MARGIN_MM) * 96 / 25.4) - 4
@@ -165,7 +164,7 @@ def _render_pdf(browser, html_file: Path, pdf_file: Path) -> None:
 
 def generate_pdfs(jobs: list[tuple]) -> list[Path]:
     checked = [
-        (_validate_names(html_file, output_name), OUTPUT_DIR / output_name)
+        (_validate_names(html_file, output_name), out_dir("pdf") / output_name)
         for html_file, output_name in jobs
     ]
     with sync_playwright() as playwright:

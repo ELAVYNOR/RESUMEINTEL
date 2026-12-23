@@ -1,7 +1,12 @@
 import logging
+import os
 import time
 
-from fastapi import FastAPI, HTTPException
+from pathlib import Path
+
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from starlette.middleware.sessions import SessionMiddleware
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
@@ -26,11 +31,18 @@ from backend.ai.title_profile import (
     clean_title,
 )
 from backend.ai.default_profile import build_default_job_description
+from backend.core.errors import register_error_handlers
 from backend.resume.engine import generate_resume
 from backend.resume.highlighter import collect_keywords
 from backend.generator.html_generator import generate_html
 from backend.generator.pdf_generator import generate_pdfs
 from backend.utils.timing import timed
+from backend.security.auth import router as auth_router
+from backend.security.config import is_production, require_production_secrets
+from backend.security.deps import guard
+from backend.security.keys import router as keys_router
+from backend.storage import db, photo
+from backend.storage.paths import generated_root, public_path
 
 
 logging.basicConfig(
@@ -38,30 +50,76 @@ logging.basicConfig(
     format="%(asctime)s %(name)s %(message)s",
 )
 
+PRODUCTION = is_production()
+if PRODUCTION:
+    require_production_secrets()
+
+# Create the database tables if a database is configured (safe to repeat).
+if db.enabled():
+    try:
+        db.init_schema()
+    except Exception:
+        if PRODUCTION:
+            raise
+        logging.getLogger(__name__).warning(
+            "Database not reachable. Using the JSON files only."
+        )
+
 app = FastAPI(
     title="ResumeAI",
-    version="1.0.0"
+    version="1.0.0",
+    # guard() runs before every route: sign-in, CSRF check, key loading.
+    dependencies=[Depends(guard)],
+    docs_url=None if PRODUCTION else "/docs",
+    redoc_url=None,
+    openapi_url=None if PRODUCTION else "/openapi.json",
 )
 
-app.mount(
-    "/generated",
-    StaticFiles(directory="generated"),
-    name="generated",
-)
+register_error_handlers(app)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:5174",
-        "http://127.0.0.1:5174",
-    ],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+if PRODUCTION:
+    app.add_middleware(
+        SessionMiddleware,
+        secret_key=os.environ["SESSION_SECRET"],
+        session_cookie="resumeai_session",
+        max_age=60 * 60 * 24 * 7,
+        same_site="lax",
+        # Keep true on the live HTTPS site. Set COOKIE_SECURE=false only to
+        # test production mode over plain http://localhost.
+        https_only=os.getenv("COOKIE_SECURE", "true").strip().lower() != "false",
+    )
 
+    @app.get("/generated/{file_path:path}")
+    def serve_generated(file_path: str):
+        """Generated files are private: only signed-in users can open them."""
+        base = generated_root().resolve()   # this user's own folder
+        target = (base / file_path).resolve()
+        if base not in target.parents or not target.is_file():
+            raise HTTPException(status_code=404, detail="Not found")
+        return FileResponse(target, headers={"Cache-Control": "no-store"})
+
+else:
+    app.mount(
+        "/generated",
+        StaticFiles(directory="generated"),
+        name="generated",
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+            "http://localhost:5174",
+            "http://127.0.0.1:5174",
+        ],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+app.include_router(auth_router)
+app.include_router(keys_router)
 app.include_router(achievements_router)
 app.include_router(certifications_router)
 app.include_router(contact_router)
@@ -89,6 +147,7 @@ def run_resume_pipeline(
     target_title: str | None = None,
     extra: dict | None = None,
     include_photo: bool = True,
+    profile_type: str = "fresher",
 ):
     """Generate the resume files and build the API response.
 
@@ -96,6 +155,9 @@ def run_resume_pipeline(
     (job title only), so both return the same response shape.
     """
     started_at = time.perf_counter()
+
+    # Only make the photo version if this user has uploaded a photo.
+    include_photo = include_photo and photo.available()
     try:
         # Run resume generation and AI analysis only once.
         result = generate_resume(
@@ -104,6 +166,12 @@ def run_resume_pipeline(
             target_title=target_title,
         )
         resume = result["resume"]
+
+        if profile_type == "experienced" and not target_title:
+            title = resume.header.get("professional_title", "")
+            resume.header["professional_title"] = (
+                title.removeprefix("Aspiring ").split(" | ")[0]
+            )
 
         # Job keywords to bold. Empty when the user unticked the box,
         # in which case the HTML is generated exactly as before.
@@ -118,12 +186,14 @@ def run_resume_pipeline(
                 template_name="ats_one_page.html",
                 highlight_keywords=keywords,
                 highlight_report=highlighted_keywords,
+                profile_type=profile_type,
             )
             photo_html_file = (
                 generate_html(
                     resume,
                     template_name="ats_one_page_photo.html",
                     highlight_keywords=keywords,
+                    profile_type=profile_type,
                 )
                 if include_photo
                 else None
@@ -154,12 +224,12 @@ def run_resume_pipeline(
             # is off or nothing matched).
             "highlighted_keywords": highlighted_keywords,
             # Existing response fields — preserved.
-            "html": str(html_file),
-            "pdf": str(pdf_file),
+            "html": public_path(html_file),
+            "pdf": public_path(pdf_file),
             "pages": 1,
             # New response fields for the photo version.
-            "photo_html": str(photo_html_file) if photo_html_file else None,
-            "photo_pdf": str(photo_pdf_file) if photo_pdf_file else None,
+            "photo_html": public_path(photo_html_file) if photo_html_file else None,
+            "photo_pdf": public_path(photo_pdf_file) if photo_pdf_file else None,
             "provider": active_provider(),
             "model": provider_status()[active_provider()]["model"],
             "seconds": round(time.perf_counter() - started_at, 1),
@@ -197,6 +267,7 @@ def generate(request: ConfirmedResumeRequest):
                 confirmed_skills=request.confirmed_skills,
                 highlight=request.highlight,
                 include_photo=request.include_photo,
+                profile_type=request.profile_type,
             )
     except HTTPException:
         raise
@@ -224,6 +295,7 @@ def generate_from_title(request: TitleResumeRequest):
                     "generated_job_description": job_description,
                 },
                 include_photo=request.include_photo,
+                profile_type=request.profile_type,
             )
     except HTTPException:
         raise
@@ -258,6 +330,7 @@ def generate_default(request: DefaultResumeRequest):
                 target_title=title,
                 extra={"default_resume": True, "target_title": title},
                 include_photo=request.include_photo,
+                profile_type=request.profile_type,
             )
     except HTTPException:
         raise

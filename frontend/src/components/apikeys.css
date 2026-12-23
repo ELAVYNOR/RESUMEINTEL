@@ -1,0 +1,27 @@
+.kd-overlay { position: fixed; inset: 0; z-index: 100; background: var(--overlay, rgba(10,14,24,.5)); display: grid; place-items: center; padding: 16px; }
+.kd { width: min(720px, 100%); max-height: calc(100vh - 32px); display: flex; flex-direction: column; background: var(--surface, #fff); color: var(--ink, #141413); border: 1px solid var(--line, #e6e2d8); border-radius: var(--radius-lg, 20px); box-shadow: var(--shadow-md, 0 10px 30px rgba(0,0,0,.25)); }
+.kd__head { display: flex; justify-content: space-between; gap: 16px; padding: 20px 22px 14px; border-bottom: 1px solid var(--line, #e6e2d8); }
+.kd__head h2 { margin: 0 0 4px; font-size: 18px; display: flex; align-items: center; gap: 8px; }
+.kd__head p, .kd__muted { margin: 0; font-size: 13px; color: var(--muted, #57534e); }
+.kd__x { background: none; border: 0; color: inherit; cursor: pointer; padding: 4px; height: fit-content; border-radius: 6px; }
+.kd__body { padding: 18px 22px; overflow: auto; display: grid; gap: 16px; }
+.kd__card { border: 1px solid var(--line, #e6e2d8); border-radius: var(--radius-md, 14px); padding: 16px; display: grid; gap: 8px; background: var(--surface-2, #fcfbf9); }
+.kd__row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.kd__row h3 { margin: 0; font-size: 15px; }
+.kd__badge { font-size: 12px; padding: 3px 10px; border-radius: 999px; background: var(--surface-3, #edeae2); color: var(--muted, #57534e); }
+.kd__badge--ok { background: var(--ok-soft, #e1f4ea); color: var(--ok, #0f7b55); }
+.kd__label { font-size: 12px; font-weight: 600; margin-top: 4px; }
+.kd__input { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line-strong, #c6cddb); background: var(--field, #fff); color: inherit; font: inherit; }
+.kd__input:focus-visible { outline: 2px solid var(--accent, #c85a32); outline-offset: 1px; }
+.kd__actions { display: flex; gap: 8px; margin-top: 6px; }
+.kd__btn { display: inline-flex; align-items: center; gap: 6px; padding: 9px 16px; border-radius: 10px; border: 1px solid transparent; background: var(--accent, #c85a32); color: var(--accent-ink, #fff); font: inherit; font-weight: 600; cursor: pointer; }
+.kd__btn:disabled { opacity: .5; cursor: not-allowed; }
+.kd__btn--ghost { background: transparent; color: inherit; border-color: var(--line-strong, #c6cddb); }
+.kd__btn--danger { background: var(--danger); color: #fff; }
+.kd__confirm-label { align-self: center; color: var(--muted); font-size: 12px; }
+.kd__how { margin-top: 6px; font-size: 13px; }
+.kd__how summary { cursor: pointer; color: var(--accent, #c85a32); font-weight: 600; }
+.kd__how ol { margin: 10px 0; padding-left: 20px; display: grid; gap: 4px; color: var(--ink-2, #344054); }
+.kd__link { display: inline-flex; align-items: center; gap: 6px; color: var(--accent, #c85a32); font-weight: 600; }
+.kd__foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 12px 22px; border-top: 1px solid var(--line, #e6e2d8); font-size: 13px; color: var(--muted, #57534e); }
+.keys-row { margin-top: 12px; display: flex; }

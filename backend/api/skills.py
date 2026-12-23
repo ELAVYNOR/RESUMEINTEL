@@ -1,6 +1,8 @@
-from fastapi import APIRouter
 from pathlib import Path
-import json
+
+from fastapi import APIRouter
+
+from backend.storage import docstore
 
 router = APIRouter(prefix="/skills", tags=["Skills"])
 
@@ -9,13 +11,11 @@ FILE = Path("data/personal/skills.json")
 
 @router.get("/")
 def get_skills():
-    with open(FILE, "r") as f:
-        return json.load(f)
+    return docstore.read(FILE)
 
 
 @router.put("/")
 def save_skills(data: dict):
-    with open(FILE, "w") as f:
-        json.dump(data, f, indent=4)
+    docstore.write(FILE, data)
 
     return {"message": "Skills Updated"}

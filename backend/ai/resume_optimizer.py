@@ -15,6 +15,7 @@ from backend.ai.matcher import match_skills
 from backend.ai.project_ranker import rank_projects
 from backend.ai.project_rewriter import rewrite_projects
 from backend.ai.summary_generator import generate_summary
+from backend.storage import docstore
 from backend.utils.timing import timed
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
@@ -25,27 +26,23 @@ _cache_lock = threading.Lock()
 
 # --- Vector RAG Indexer (ChromaDB) ---
 _chroma_client = chromadb.Client()
-_last_indexed_stamp = 0.0
+_last_indexed: dict[str, float] = {}
 _index_lock = threading.Lock()
 
 
 def _data_stamp() -> float:
-    latest = 0.0
-    for folder in DATA_FILES:
-        if folder.exists():
-            for file in folder.glob("*.json"):
-                latest = max(latest, file.stat().st_mtime)
-    return latest
+    """Changes whenever THIS user's data changes (files locally, database live)."""
+    return docstore.data_stamp()
 
 
 def _get_rag_collection():
     """Index projects and experience into ChromaDB whenever JSON data updates."""
-    global _last_indexed_stamp
     stamp = _data_stamp()
+    tag = docstore.user_tag()
 
     with _index_lock:
-        collection = _chroma_client.get_or_create_collection(name="candidate_evidence")
-        if stamp <= _last_indexed_stamp and collection.count() > 0:
+        collection = _chroma_client.get_or_create_collection(name=f"candidate_evidence_{tag}")
+        if stamp <= _last_indexed.get(tag, 0.0) and collection.count() > 0:
             return collection
 
         if collection.count() > 0:
@@ -55,9 +52,8 @@ def _get_rag_collection():
 
         docs, metadatas, ids = [], [], []
 
-        projects_path = ROOT_DIR / "data" / "projects" / "projects.json"
-        if projects_path.exists():
-            projects = json.loads(projects_path.read_text(encoding="utf-8"))
+        projects = docstore.read(ROOT_DIR / "data" / "projects" / "projects.json")
+        if projects:
             for idx, proj in enumerate(projects):
                 title = proj.get("title", f"Project-{idx}")
                 techs = ", ".join(proj.get("technologies", []))
@@ -70,9 +66,8 @@ def _get_rag_collection():
                     metadatas.append({"source": "project", "title": title})
                     ids.append(f"proj_{idx}_arch")
 
-        exp_path = ROOT_DIR / "data" / "personal" / "experience.json"
-        if exp_path.exists():
-            experiences = json.loads(exp_path.read_text(encoding="utf-8"))
+        experiences = docstore.read(ROOT_DIR / "data" / "personal" / "experience.json")
+        if experiences:
             if isinstance(experiences, list):
                 for idx, exp in enumerate(experiences):
                     role = exp.get("role") or exp.get("title", f"Role-{idx}")
@@ -83,7 +78,7 @@ def _get_rag_collection():
 
         if docs:
             collection.add(documents=docs, metadatas=metadatas, ids=ids)
-        _last_indexed_stamp = stamp
+        _last_indexed[tag] = stamp
         return collection
 
 
@@ -149,6 +144,16 @@ def _node_rank_and_match(state: ResumeGraphState) -> dict:
     }
 
 
+def _saved_summary_text() -> str:
+    try:
+        doc = docstore.read(ROOT_DIR / "data" / "personal" / "summary.json")
+    except Exception:
+        return ""
+    if isinstance(doc, dict):
+        return str(doc.get("summary") or "").strip()
+    return str(doc or "").strip()
+
+
 def _node_generate_content(state: ResumeGraphState) -> dict:
     t0 = time.perf_counter()
     top_projects = state["project_ranking"]["top_projects"]
@@ -159,7 +164,8 @@ def _node_generate_content(state: ResumeGraphState) -> dict:
             state["analysis"],
             state["evidence_map"],
         )
-        summary = generate_summary(state["job_description"], top_projects)
+        saved = _saved_summary_text()
+        summary = saved or generate_summary(state["job_description"], top_projects)
     return {
         "projects": projects,
         "summary": summary,
@@ -171,14 +177,6 @@ def _node_generate_content(state: ResumeGraphState) -> dict:
 def _node_evaluate_ats(state: ResumeGraphState) -> dict:
     score_data = calculate_ats_score(state["skill_match"], state["project_ranking"])
     return {"ats_score": score_data}
-
-
-def _should_refine(state: ResumeGraphState) -> str:
-    """Self-reflection edge: retry content generation once if ATS score < 75 and bullets are thin."""
-    score = state.get("ats_score", {}).get("ats_score", 0)
-    if score < 75 and state.get("revision_count", 0) < 2:
-        return "refine"
-    return "done"
 
 
 def _build_optimizer_graph():
@@ -194,11 +192,7 @@ def _build_optimizer_graph():
     builder.add_edge("rag_retrieve", "rank_and_match")
     builder.add_edge("rank_and_match", "generate_content")
     builder.add_edge("generate_content", "evaluate_ats")
-    builder.add_conditional_edges(
-        "evaluate_ats",
-        _should_refine,
-        {"refine": "generate_content", "done": END},
-    )
+    builder.add_edge("evaluate_ats", END)
     return builder.compile()
 
 
@@ -209,6 +203,7 @@ def optimize_resume(job_description: str) -> dict:
     key = (
         hashlib.sha256(job_description.strip().encode("utf-8")).hexdigest(),
         _data_stamp(),
+        docstore.user_tag(),
         active_provider(),
     )
     with _cache_lock:

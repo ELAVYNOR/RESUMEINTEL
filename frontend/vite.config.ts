@@ -8,14 +8,20 @@ const BACKEND = process.env.VITE_BACKEND_URL ?? "http://127.0.0.1:8000";
 const API_PATHS = [
   "generate", "ai", "skills", "projects", "experience", "education",
   "personal", "summary", "contact", "certifications", "achievements",
-  "generated",
+  "auth", "keys", "generated",
 ];
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
+    headers: {
+      "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
+    },
     proxy: Object.fromEntries(
-      API_PATHS.map((p) => [`^/${p}(/|$)`, { target: BACKEND, changeOrigin: true }])
+      API_PATHS.map((p) => [
+        `^/${p}(/|$)`,
+        { target: BACKEND, changeOrigin: true, autoRewrite: true },
+      ])
     ),
   },
 });

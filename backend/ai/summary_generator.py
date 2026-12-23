@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 from backend.ai.analyzer import analyze
+from backend.storage import docstore
 
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
@@ -24,7 +25,7 @@ FORBIDDEN_WORDS = {
 
 
 SUMMARY_PROMPT = """
-You write the Summary line of a fresher's resume. Imagine an HR who
+You write the Summary line of a candidate's resume. Imagine an HR who
 reads it in 6 seconds, and an ATS robot that looks for keywords.
 
 RULES
@@ -33,8 +34,9 @@ RULES
 - Never use: leveraged, spearheaded, passionate, motivated, robust,
   seamless, cutting-edge, innovative, dynamic, results-driven.
 - Do not start with the candidate's name. Do not use "I", "my" or "he/she".
-- Sentence 1: who the candidate is (final-year Computer Science student,
-  the target role from the job description) and 3 or 4 main skills.
+- Sentence 1: who the candidate is (their professional title from the
+  candidate profile, or the target role from the job description) and
+  3 or 4 main skills.
 - Sentence 2: what the candidate has built with those skills
   (use the projects below) and what they want to do in this role.
 - Use job-description keywords ONLY when the candidate skills or
@@ -45,7 +47,7 @@ RULES
 - Plain text only. No heading, bullets or quotation marks.
 
 STYLE
-- Write like a final-year student talking to an HR: short, plain words.
+- Write like a professional talking to an HR: short, plain words.
 - Use only facts that appear in the candidate data below. Never invent.
 - Forbidden words: leveraged, spearheaded, orchestrated, utilized, robust,
   seamless, cutting-edge, innovative, state-of-the-art, synergy, passionate,
@@ -67,13 +69,11 @@ TARGET JOB DESCRIPTION:
 
 
 def load_profile():
-    with open(PROFILE_FILE, "r", encoding="utf-8") as file:
-        return json.load(file)
+    return docstore.read(PROFILE_FILE)
 
 
 def load_skills():
-    with open(SKILLS_FILE, "r", encoding="utf-8") as file:
-        data = json.load(file)
+    data = docstore.read(SKILLS_FILE)
     result = {}
     for category, value in data.items():
         if isinstance(value, list):
@@ -128,19 +128,27 @@ def is_valid_summary(summary: str) -> bool:
 
 
 def fallback_summary(top_projects: list) -> str:
+    profile = load_profile()
     skills = load_skills()
-    languages = ", ".join(skills.get("languages", [])[:2]) or "Python"
+    languages = ", ".join(skills.get("languages", [])[:2])
+    extra = []
+    for category in ("tools", "databases", "ai_ml"):
+        extra.extend(skills.get(category, [])[:2])
+    all_skills = ", ".join(
+        ([languages] if languages else []) + extra
+    ) or "software development"
     titles = [
         project.get("title", "").split(" – ")[0].split(" - ")[0].strip()
         for project in (top_projects or [])
         if isinstance(project, dict) and project.get("title")
     ][:2]
-    built = " and ".join(titles) if titles else "AI and backend projects"
+    built = " and ".join(titles) if titles else "software projects"
+    headline = str(profile.get("professional_title") or "").strip() or "Professional"
     return (
-        f"Final-year Computer Science student with hands-on skills in "
-        f"{languages}, databases, REST APIs and cloud deployment. Built "
-        f"{built} using these skills, and wants to help teams solve "
-        "technical problems and grow as a software professional."
+        f"{headline} with hands-on skills in "
+        f"{all_skills}. Built "
+        f"{built} using these skills, and interested in "
+        "solving practical problems and growing as a software professional."
     )
 
 

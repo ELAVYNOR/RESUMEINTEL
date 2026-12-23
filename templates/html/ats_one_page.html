@@ -25,7 +25,7 @@
     <div class="title">{{ header.professional_title }}</div>
     {% endif %}
     <div class="contact">
-        {{ header.city }}, {{ header.state }} | {% if header.phone and not header.phone.startswith("+") %}+91 {% endif %}{{ header.phone }} | {{ header.email }}
+        {{ header.city }}, {{ header.state }} | {{ header.phone }} | {{ header.email }}
     </div>
     <div class="links">
         {% if header.github %}
@@ -47,11 +47,13 @@
 <!-- SUMMARY -->
 <!-- ========================================================= -->
 
+{% set fresher = profile_type != "experienced" %}
+{% set s_summary %}
 {% if summary and summary.content %}
 
 <div class="section" data-section="summary">
 
-    <h2>Summary</h2>
+    <h2>{{ "Career Objective" if fresher else "Professional Summary" }}</h2>
 
     <p>
         {{ summary.content }}
@@ -60,12 +62,13 @@
 </div>
 
 {% endif %}
-
+{% endset %}
 
 <!-- ========================================================= -->
 <!-- EXPERIENCE -->
 <!-- ========================================================= -->
 
+{% set s_experience %}
 {% set has_experience = namespace(value=false) %}
 {% for exp in experience %}
     {% if exp.position or exp.role or exp.company %}{% set has_experience.value = true %}{% endif %}
@@ -74,7 +77,7 @@
 {% if has_experience.value %}
 <div class="section" data-section="experience">
 
-    <h2>Experience</h2>
+    <h2>{{ "Internships" if fresher else "Work Experience" }}</h2>
 
     {% for exp in experience %}
     {% if exp.position or exp.role or exp.company %}
@@ -100,12 +103,13 @@
 
 </div>
 {% endif %}
-
+{% endset %}
 
 <!-- ========================================================= -->
 <!-- TECHNICAL SKILLS -->
 <!-- ========================================================= -->
 
+{% set s_skills %}
 {% if skills %}
 
 <div class="section skills-section" data-section="skills">
@@ -168,12 +172,13 @@
 </div>
 
 {% endif %}
-
+{% endset %}
 
 <!-- ========================================================= -->
 <!-- PROJECTS -->
 <!-- ========================================================= -->
 
+{% set s_projects %}
 {% if projects %}
 
 <div class="section" data-section="projects">
@@ -236,11 +241,13 @@
 </div>
 
 {% endif %}
+{% endset %}
 
 <!-- ========================================================= -->
 <!-- EDUCATION -->
 <!-- ========================================================= -->
 
+{% set s_education %}
 {% if education %}
 <div class="section" data-section="education">
 
@@ -252,7 +259,7 @@
         <div class="row">
             <span><strong>{{ edu.degree }}{% if edu.specialization %} ({{ edu.specialization }}){% endif %}</strong></span>
             {% if edu.start_date or edu.end_date %}
-            <span class="dates">{{ edu.start_date }}{% if edu.start_date and edu.end_date %} - {% endif %}{{ edu.end_date }}</span>
+            <span class="dates">{{ edu.start_date | month_year }}{% if edu.start_date and edu.end_date %} - {% endif %}{{ edu.end_date | month_year }}</span>
             {% endif %}
         </div>
 
@@ -266,11 +273,13 @@
 
 </div>
 {% endif %}
+{% endset %}
 
 <!-- ========================================================= -->
 <!-- CERTIFICATIONS -->
 <!-- ========================================================= -->
 
+{% set s_certifications %}
 {% if certifications %}
 <div class="section" data-section="certifications">
 
@@ -285,6 +294,29 @@
 
 </div>
 {% endif %}
+{% endset %}
+
+{% set s_achievements %}
+{% if fresher and achievements %}
+<div class="section" data-section="achievements">
+    <h2>Extracurriculars &amp; Awards</h2>
+    {% for item in achievements %}
+    <div class="row cert">
+        <span><strong>{{ item.title }}</strong>{% if item.description %} - {{ item.description | trim }}{% endif %}</span>
+        {% if item.date %}<span class="dates">{{ item.date[:7] | month_year }}</span>{% endif %}
+    </div>
+    {% endfor %}
+</div>
+{% endif %}
+{% endset %}
+
+{% if fresher %}
+    {% set ordered = [s_summary, s_education, s_experience, s_projects, s_skills, s_certifications, s_achievements] %}
+{% else %}
+    {% set ordered = [s_summary, s_experience, s_skills, s_projects, s_education, s_certifications] %}
+{% endif %}
+{% for block in ordered %}{{ block }}
+{% endfor %}
 
 </div>
 

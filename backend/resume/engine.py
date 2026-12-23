@@ -159,22 +159,6 @@ def unique_skills(skills):
     return result
 
 
-DEFAULT_CLOUD = ("AWS", "Microsoft Azure", "Google Cloud Platform")
-
-
-def with_default_cloud(skills: dict) -> dict:
-    """Ensure the resume includes the candidate's confirmed cloud platforms."""
-    skills = dict(skills or {})
-    cloud = list(skills.get("cloud", []))
-    known = {normalize_skill(skill) for skill in cloud}
-    cloud += [
-        skill for skill in DEFAULT_CLOUD
-        if normalize_skill(skill) not in known
-    ]
-    skills["cloud"] = cloud
-    return skills
-
-
 def is_skill_relevant(skill: str, job_requirements: dict) -> bool:
     """Check whether a skill is explicitly or contextually relevant to a job."""
     skill_key = normalize_skill(skill)
@@ -313,14 +297,12 @@ def build_resume_skills(
         + list(additional_resume_skills or [])
         + list(matching_cs_fundamentals or [])
     )
-    return with_default_cloud(
-        select_skills(
-            pool=pool,
-            projects=projects,
-            job=job_requirements or {},
-            matched=matched,
-            confirmed=confirmed_skills or [],
-        )
+    return select_skills(
+        pool=pool,
+        projects=projects,
+        job=job_requirements or {},
+        matched=matched,
+        confirmed=confirmed_skills or [],
     )
 
 
@@ -466,25 +448,29 @@ def generate_resume(
         projects=ai_result.get("projects", []),
     )
 
+    saved_summary = ""
+    summary_doc = personal.get("summary", {})
+    if isinstance(summary_doc, dict):
+        saved_summary = str(summary_doc.get("summary") or "").strip()
+    elif isinstance(summary_doc, str):
+        saved_summary = summary_doc.strip()
+    summary_for_resume = saved_summary or ai_result["summary"]
+
     resume = build_resume(
         personal=personal,
-        summary=ai_result["summary"],
+        summary=summary_for_resume,
         skills=resume_skills,
         projects=ai_result.get("projects", []),
     )
 
+    # Keep the user's own professional title. Only an explicit target title
+    # overrides it; never inject a hardcoded degree or field.
     if target_title:
         resume.header["professional_title"] = target_title
-    else:
+    elif not str(resume.header.get("professional_title") or "").strip():
         role = str((ai_result.get("analysis") or {}).get("role") or "").strip()
         if role and len(role) <= 42:
-            resume.header["professional_title"] = (
-                f"Aspiring {role} | B.Tech Student (AI & ML)"
-            )
-        else:
-            resume.header["professional_title"] = (
-                "B.Tech Student (Artificial Intelligence & Machine Learning)"
-            )
+            resume.header["professional_title"] = role
 
     validation = validate_resume(
         resume,

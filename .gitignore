@@ -2,6 +2,8 @@ __pycache__/
 *.py[cod]
 *.log
 .env
+.env.*
+!.env.example
 .venv/
 venv/
 node_modules/
@@ -33,4 +35,17 @@ data/
 Thumbs.db
 safe_delete.sh
 assets
-tests
+
+# ResumeAI production data and generated files
+.env
+data/
+assets/
+generated/
+data/keys/
+.local_accounts.json
+.local_accounts.tmp
+.resumeai.pids.json
+
+# Generated output and local package/build metadata
+*.egg-info/
+frontend/dist/

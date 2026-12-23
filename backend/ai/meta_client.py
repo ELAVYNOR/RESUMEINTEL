@@ -23,6 +23,9 @@ log = logging.getLogger("resumeai.meta")
 ROOT_DIR = Path(__file__).resolve().parents[2]       # same rule as analyzer.py
 load_dotenv(ROOT_DIR / ".env")
 
+from backend.security.config import is_production  # noqa: E402
+from backend.security.request_keys import key_for  # noqa: E402
+
 DEFAULT_BASE = "https://api.meta.ai/v1"
 TIMEOUT_SECONDS = 60.0
 MAX_TEMPORARY_RETRIES = 2
@@ -36,9 +39,15 @@ _transport = None        # tests can put a fake transport here
 def meta_settings() -> dict:
     """Read the settings each time, so a changed .env is used after restart only,
     and a missing key is reported when Meta is used (not at server start)."""
+    if is_production():
+        api_key, model = key_for("meta")
+    else:
+        api_key = os.getenv("META_API_KEY", "").strip()
+        model = os.getenv("META_MODEL", "").strip()
+
     return {
-        "api_key": os.getenv("META_API_KEY", "").strip(),
-        "model": os.getenv("META_MODEL", "").strip(),
+        "api_key": api_key,
+        "model": model,
         "base": (os.getenv("META_API_BASE", "").strip() or DEFAULT_BASE).rstrip("/"),
         "reasoning": os.getenv("META_REASONING_EFFORT", "").strip(),
         "json_mode": os.getenv("META_JSON_MODE", "0").strip() == "1",

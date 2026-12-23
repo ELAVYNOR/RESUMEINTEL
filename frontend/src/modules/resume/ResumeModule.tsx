@@ -6,6 +6,7 @@ import {
   Download,
   FileText,
   Info,
+  KeyRound,
   Pencil,
   Sparkles,
   Star,
@@ -17,6 +18,7 @@ import {
   generateResume,
   generateResumeFromTitle,
   getProviders,
+  type ProfileType,
   type Provider,
   type ProviderStatus,
   type ResumeLevel,
@@ -33,6 +35,8 @@ import Button from "../../components/ui/Button";
 import Chip from "../../components/ui/Chip";
 import Ring from "../../components/ui/Ring";
 import Toggle from "../../components/ui/Toggle";
+import "../../components/apikeys.css";
+import ApiKeysDialog from "../../components/ApiKeysDialog";
 import ResumePreview from "../../components/ResumePreview";
 import RecruiterCheck from "../../components/RecruiterCheck";
 import { useToast } from "../../context/ToastContext";
@@ -46,10 +50,10 @@ const ROLE_SUGGESTIONS = [
   "AEM Developer",
 ];
 
-function scoreTone(value: number): "ok" | "accent" | "warn" {
-  if (value >= 75) return "ok";
-  if (value >= 50) return "accent";
-  return "warn";
+function scoreTone(value: number): "ok" | "accent" | "danger" {
+  if (value >= 80) return "ok";
+  if (value >= 60) return "accent";
+  return "danger";
 }
 
 export default function ResumeModule() {
@@ -62,6 +66,15 @@ export default function ResumeModule() {
   const [title, setTitle] = useState("");
   const [level, setLevel] = useState<ResumeLevel>("Fresher");
   const [highlight, setHighlight] = useState(true);
+  const [profileType, setProfileType] = useState<ProfileType>(() => {
+    try {
+      return localStorage.getItem("resumeai.profileType") === "experienced"
+        ? "experienced"
+        : "fresher";
+    } catch {
+      return "fresher";
+    }
+  });
   const [provider, setProvider] = useState<Provider>(() => {
     try {
       return localStorage.getItem("resumeai.provider") === "meta" ? "meta" : "gemini";
@@ -71,6 +84,8 @@ export default function ResumeModule() {
   });
   const [providers, setProviders] = useState<ProviderStatus | null>(null);
   const [version, setVersion] = useState(0);
+  const [keysOpen, setKeysOpen] = useState(false);
+  const [loadingStep, setLoadingStep] = useState(0);
   const resultsRef = useRef<HTMLDivElement>(null);
   const skillMatch = result?.skill_match;
   const topProjects = result?.top_projects;
@@ -84,14 +99,37 @@ export default function ResumeModule() {
     }
   }
 
-  useEffect(() => {
+  function chooseProfileType(next: ProfileType) {
+    setProfileType(next);
+    try {
+      localStorage.setItem("resumeai.profileType", next);
+    } catch {
+      /* private window: choice just is not remembered */
+    }
+  }
+
+  function refreshProviders() {
     getProviders()
       .then((status) => {
         setProviders(status);
         setProvider((current) => (status[current].available ? current : status.default));
       })
       .catch(() => setProviders(null));
-  }, []);
+  }
+
+  useEffect(refreshProviders, []);
+
+  useEffect(() => {
+    if (!loading) {
+      setLoadingStep(0);
+      return;
+    }
+    setLoadingStep(0);
+    const timer = window.setInterval(() => {
+      setLoadingStep((step) => Math.min(step + 1, 2));
+    }, 1400);
+    return () => window.clearInterval(timer);
+  }, [loading]);
 
   const providerName = provider === "meta" ? "Meta" : "Gemini";
 
@@ -108,20 +146,35 @@ export default function ResumeModule() {
       return;
     }
 
+    if (providers && !providers[provider].available) {
+      toast.info(`Add your ${providerName} API key to generate a resume.`);
+      setKeysOpen(true);
+      return;
+    }
+
     setLoading(true);
 
     try {
       const data =
         mode === "default"
-          ? await generateDefaultResume(provider)
+          ? await generateDefaultResume(provider, profileType)
           : mode === "title"
-          ? await generateResumeFromTitle(title.trim(), level, highlight, provider)
-          : await generateResume(jobDescription, highlight, provider);
+          ? await generateResumeFromTitle(title.trim(), level, highlight, provider, profileType)
+          : await generateResume(jobDescription, highlight, provider, profileType);
       setResult(data);
       setVersion((v) => v + 1);
       toast.success("Resume generated.");
     } catch (err) {
       console.error(err);
+      if (
+        axios.isAxiosError(err) &&
+        err.response?.status === 412 &&
+        err.response.data?.detail?.code === "api_key_required"
+      ) {
+        toast.info("Add your API key to generate a resume.");
+        setKeysOpen(true);
+        return;
+      }
       const detail =
         axios.isAxiosError(err) && typeof err.response?.data?.detail === "string"
           ? err.response.data.detail
@@ -173,6 +226,8 @@ export default function ResumeModule() {
         subtitle="Paste a job description, pick a role, or generate a default resume for general use."
       />
 
+      <div className={`workspace${result ? "" : " workspace--solo"}`}>
+        <div className="workspace__controls">
       <Card
         title={
           mode === "jd"
@@ -225,6 +280,20 @@ export default function ResumeModule() {
             </Toggle>
 
             <span style={{ flex: 1 }} />
+
+            <div className="segmented" role="tablist" aria-label="Resume type">
+              {(["fresher", "experienced"] as ProfileType[]).map((type) => (
+                <button
+                  key={type}
+                  type="button"
+                  role="tab"
+                  aria-selected={profileType === type}
+                  onClick={() => chooseProfileType(type)}
+                >
+                  {type === "fresher" ? "Fresher" : "Experienced"}
+                </button>
+              ))}
+            </div>
 
             <div className="segmented" role="tablist" aria-label="AI provider">
               {(["gemini", "meta"] as Provider[]).map((name) => {
@@ -326,19 +395,36 @@ export default function ResumeModule() {
           </div>
         )}
 
-        {loading && (
-          <>
-            <div className="progress" role="progressbar" aria-label="Generating resume" />
-            <p className="muted" style={{ marginTop: 10 }}>
-              Analyzing the job, matching your skills, ranking your projects and
-              building the resume.
-            </p>
-          </>
-        )}
       </Card>
+      {loading && (
+        <div className="gen-progress" aria-live="polite">
+          <ol>
+            {["Analyzing job keywords", "Ranking top projects", "Fitting to 1 page"].map((phase, index) => (
+              <li
+                key={phase}
+                className={index < loadingStep ? "is-done" : index === loadingStep ? "is-active" : ""}
+              >
+                <span aria-hidden="true">{index < loadingStep ? "✓" : index === loadingStep ? "◌" : "○"}</span>
+                {phase}
+              </li>
+            ))}
+          </ol>
+          <div className="skeleton" style={{ height: 14, width: "72%" }} />
+          <div className="skeleton" style={{ height: 14, width: "94%" }} />
+          <div className="skeleton" style={{ height: 14, width: "58%" }} />
+        </div>
+      )}
+      <div className="keys-row">
+        <Button variant="secondary" size="sm" icon={<KeyRound size={14} />} onClick={() => setKeysOpen(true)}>
+          API keys
+        </Button>
+      </div>
+      <ApiKeysDialog open={keysOpen} onClose={() => setKeysOpen(false)} onChanged={refreshProviders} />
+        </div>
 
-      {result && (
-        <div ref={resultsRef} className="stack section-gap" style={{ scrollMarginTop: 84 }}>
+      {result ? (
+        <div className="workspace__results">
+          <div ref={resultsRef} className="stack section-gap" style={{ scrollMarginTop: 84 }}>
           <h2 className="section-title">Your results</h2>
 
           <Card
@@ -506,7 +592,7 @@ export default function ResumeModule() {
           )}
 
           {result.resume?.summary?.content && (
-            <Card title="AI professional summary">
+            <Card title="Professional summary">
               <p className="prose">{result.resume.summary.content}</p>
             </Card>
           )}
@@ -555,13 +641,17 @@ export default function ResumeModule() {
             <div className="preview-grid">
               <div>
                 <h3 className="preview-title">Resume without photo</h3>
-                <ResumePreview html={result.html} version={version} />
+                <div className="paper-canvas">
+                  <ResumePreview html={result.html} version={version} />
+                </div>
               </div>
 
               {result.photo_html && (
                 <div>
                   <h3 className="preview-title">Resume with photo</h3>
-                  <ResumePreview html={result.photo_html} version={version} />
+                  <div className="paper-canvas">
+                    <ResumePreview html={result.photo_html} version={version} />
+                  </div>
                 </div>
               )}
             </div>
@@ -573,8 +663,15 @@ export default function ResumeModule() {
               </p>
             )}
           </Card>
+          </div>
         </div>
+      ) : (
+        <aside className="workspace__empty" aria-hidden="true">
+          <div className="workspace__sheet" />
+          <p>Your tailored one-page resume and ATS analysis will appear here.</p>
+        </aside>
       )}
+      </div>
     </Container>
   );
 }

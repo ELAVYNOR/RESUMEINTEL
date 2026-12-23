@@ -3,7 +3,7 @@ import { cn } from "../../utils/cn";
 
 type Props = {
   children: ReactNode;
-  tone?: "neutral" | "accent" | "ok" | "warn";
+  tone?: "neutral" | "accent" | "ok" | "warn" | "danger";
   small?: boolean;
 };
 

@@ -1,3 +1,4 @@
+# Pinned (known-good versions)
 annotated-doc==0.0.4
 annotated-types==0.7.0
 anyio==4.14.1
@@ -24,6 +25,7 @@ pycparser==3.0
 pydantic==2.13.4
 pydantic_core==2.46.4
 pyee==13.0.1
+pypdf==5.1.0
 python-dotenv==1.2.2
 python-multipart==0.0.32
 requests==2.34.2
@@ -35,16 +37,11 @@ typing_extensions==4.16.0
 urllib3==2.7.0
 uvicorn==0.50.2
 websockets==16.1
-fastapi
-uvicorn
-jinja2
-python-dotenv
-google-genai
-playwright
-pydantic
-python-multipart
+
+# Not pinned yet: pin these with `pip freeze` once the app runs fine
 beautifulsoup4
-pypdf==5.1.0
-httpx
-langgraph
 chromadb
+itsdangerous
+langgraph
+Pillow
+psycopg[binary,pool]

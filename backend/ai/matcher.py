@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 from backend.ai.analyzer import analyze
+from backend.storage import docstore
 
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
@@ -356,8 +357,7 @@ JOB REQUIREMENTS
 
 def load_resume_skills() -> dict:
     """Load only enabled skill categories and individual skills."""
-    with open(SKILLS_FILE, "r", encoding="utf-8") as file:
-        raw_skills = json.load(file)
+    raw_skills = docstore.read(SKILLS_FILE)
 
     if not isinstance(raw_skills, dict):
         raise ValueError("skills.json must contain a JSON object.")
@@ -408,13 +408,7 @@ def load_resume_skills() -> dict:
 
 def load_resume_projects() -> list:
 
-    with open(
-        PROJECTS_FILE,
-        "r",
-        encoding="utf-8"
-    ) as file:
-
-        return json.load(file)
+    return docstore.read(PROJECTS_FILE)
 
 
 def match_skills(job_requirements: dict) -> dict:
@@ -501,5 +495,14 @@ def match_skills(job_requirements: dict) -> dict:
         "recommendations",
         []
     )
+
+    # AI sometimes returns "85%" or "85.0" — coerce to a clamped int.
+    raw_score = result.get("match_percentage", 0)
+    try:
+        if isinstance(raw_score, str):
+            raw_score = raw_score.strip().rstrip("%").strip()
+        result["match_percentage"] = max(0, min(100, int(float(raw_score))))
+    except (TypeError, ValueError):
+        result["match_percentage"] = 0
 
     return result

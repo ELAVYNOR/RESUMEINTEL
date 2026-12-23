@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { Save } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import axios from "axios";
+import { ImagePlus, Save, Trash2 } from "lucide-react";
 
 import Container from "../../components/ui/Container";
 import SectionHeader from "../../components/ui/SectionHeader";
@@ -12,14 +13,70 @@ import { useToast } from "../../context/ToastContext";
 import { initials } from "../../utils/format";
 
 import {
+  deletePhoto,
   getProfile,
+  photoUrl,
   saveProfile,
+  uploadPhoto,
 } from "../../services/personal";
+
+const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
 
 export default function ProfileModule() {
   const toast = useToast();
   const [profile, setProfile] = useState<any>({});
   const [saving, setSaving] = useState(false);
+
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [photoVersion, setPhotoVersion] = useState(() => Date.now());
+  const [hasPhoto, setHasPhoto] = useState(false);
+  const [uploading, setUploading] = useState(false);
+
+  async function onPhotoChosen(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = ""; // lets the same file be chosen again
+
+    if (!file) return;
+
+    if (!["image/png", "image/jpeg"].includes(file.type)) {
+      toast.error("Use a PNG or JPG photo.");
+      return;
+    }
+
+    if (file.size > MAX_PHOTO_BYTES) {
+      toast.error("The photo must be 5 MB or smaller.");
+      return;
+    }
+
+    setUploading(true);
+
+    try {
+      await uploadPhoto(file);
+      setPhotoVersion(Date.now());
+      toast.success("Photo saved.");
+    } catch (error) {
+      const detail = axios.isAxiosError(error)
+        ? error.response?.data?.detail
+        : null;
+      toast.error(
+        typeof detail === "string" ? detail : "Could not upload the photo."
+      );
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function removePhoto() {
+    try {
+      await deletePhoto();
+      setHasPhoto(false);
+      setPhotoVersion(Date.now());
+      toast.success("Photo removed.");
+    } catch (error) {
+      console.error(error);
+      toast.error("Could not remove the photo.");
+    }
+  }
 
   useEffect(() => {
     load();
@@ -136,6 +193,74 @@ export default function ProfileModule() {
         </Card>
 
         <aside className="split__aside">
+          <Card
+            title="Profile photo"
+            description="Used on the resume that includes a photo. PNG or JPG, up to 5 MB."
+          >
+            <div className="user-chip" style={{ gap: 16 }}>
+              <div
+                style={{
+                  width: 90,
+                  height: 110,
+                  flexShrink: 0,
+                  overflow: "hidden",
+                  borderRadius: 4,
+                  border: "1px solid var(--line)",
+                  display: "grid",
+                  placeItems: "center",
+                }}
+              >
+                <img
+                  src={photoUrl(photoVersion)}
+                  alt="Your profile"
+                  onLoad={() => setHasPhoto(true)}
+                  onError={() => setHasPhoto(false)}
+                  style={{
+                    width: "100%",
+                    height: "100%",
+                    objectFit: "cover",
+                    display: hasPhoto ? "block" : "none",
+                  }}
+                />
+                {!hasPhoto && (
+                  <span className="muted" style={{ fontSize: 12, padding: 6, textAlign: "center" }}>
+                    No photo yet
+                  </span>
+                )}
+              </div>
+
+              <div style={{ display: "grid", gap: 8 }}>
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept=".png,.jpg,.jpeg,image/png,image/jpeg"
+                  onChange={onPhotoChosen}
+                  hidden
+                />
+
+                <Button
+                  size="sm"
+                  icon={<ImagePlus size={14} />}
+                  loading={uploading}
+                  onClick={() => fileRef.current?.click()}
+                >
+                  {hasPhoto ? "Change photo" : "Upload your photo"}
+                </Button>
+
+                {hasPhoto && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon={<Trash2 size={14} />}
+                    onClick={removePhoto}
+                  >
+                    Remove
+                  </Button>
+                )}
+              </div>
+            </div>
+          </Card>
+
           <Card title="How it looks">
             <div className="user-chip" style={{ gap: 16 }}>
               <span

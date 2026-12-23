@@ -1,3 +1,12 @@
+def _coerce_score(value) -> int:
+    try:
+        if isinstance(value, str):
+            value = value.strip().rstrip("%").strip()
+        return max(0, min(100, int(float(value))))
+    except (TypeError, ValueError):
+        return 0
+
+
 def calculate_ats_score(
     skill_match: dict,
     project_ranking: dict,
@@ -11,13 +20,13 @@ def calculate_ats_score(
     - Resume Completeness Bonus : 10%
     """
 
-    skill_score = skill_match["match_percentage"]
+    skill_score = _coerce_score((skill_match or {}).get("match_percentage", 0))
 
-    projects = project_ranking["top_projects"]
+    projects = (project_ranking or {}).get("top_projects", [])
 
     if projects:
         project_score = round(
-            sum(project["score"] for project in projects)
+            sum(_coerce_score(project.get("score", 0)) for project in projects)
             / len(projects)
         )
     else:

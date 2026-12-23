@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from backend.ai.analyzer import analyze, with_context
+from backend.storage import docstore
 from backend.ai.keyword_guard import (
     MAX_BULLETS,
     display_technologies,
@@ -57,8 +58,7 @@ PROJECT DATA (only source of truth)
 
 
 def load_projects():
-    with open(PROJECTS_FILE, "r", encoding="utf-8") as file:
-        return json.load(file)
+    return docstore.read(PROJECTS_FILE)
 
 
 def _parse_highlights(response: str) -> list:
@@ -146,10 +146,15 @@ def rewrite_projects(
 ):
     all_projects = load_projects()
     evidence_map = evidence_map or {}
-    selected = [
-        next(project for project in all_projects if project["title"] == ranked["title"])
-        for ranked in top_projects
-    ]
+    selected = []
+    for ranked in top_projects or []:
+        wanted = ranked.get("title") if isinstance(ranked, dict) else None
+        match = next(
+            (p for p in all_projects if isinstance(p, dict) and p.get("title") == wanted),
+            None,
+        )
+        if match is not None:
+            selected.append(match)
 
     with ThreadPoolExecutor(max_workers=max(1, len(selected))) as pool:
         futures = [
@@ -158,7 +163,7 @@ def rewrite_projects(
                 job_description,
                 project,
                 analysis,
-                evidence_map.get(project["title"], []),
+                evidence_map.get(project.get("title", ""), []),
             )
             for project in selected
         ]

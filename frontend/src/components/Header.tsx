@@ -1,7 +1,9 @@
+import { useEffect, useState } from "react";
 import { Menu, Moon, Sparkles, Sun } from "lucide-react";
 
 import { useApp } from "../context/AppContext";
 import { useTheme } from "../context/ThemeContext";
+import { getKeys } from "../services/keys";
 import Button from "./ui/Button";
 import { findNav } from "./nav";
 
@@ -13,6 +15,21 @@ export default function Header({ onMenu }: Props) {
   const { page, setPage } = useApp();
   const { theme, toggleTheme } = useTheme();
   const { group, item } = findNav(page);
+  const [hasKey, setHasKey] = useState<boolean | undefined>(undefined);
+
+  useEffect(() => {
+    let alive = true;
+    getKeys()
+      .then((data) => {
+        if (alive) setHasKey(Object.values(data.providers).some((key) => key.saved));
+      })
+      .catch(() => {
+        if (alive) setHasKey(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [page]);
 
   const isDark = theme === "dark";
 
@@ -36,6 +53,10 @@ export default function Header({ onMenu }: Props) {
       </div>
 
       <div className="topbar__spacer" />
+
+      <span className={`key-pill ${hasKey ? "is-ok" : "is-warn"}`} hidden={hasKey === undefined}>
+        <i aria-hidden="true" />{hasKey ? "API key connected" : "Add API key"}
+      </span>
 
       {page !== "resume" && page !== "dashboard" && (
         <Button

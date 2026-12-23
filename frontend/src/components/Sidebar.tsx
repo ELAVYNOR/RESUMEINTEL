@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { FileText } from "lucide-react";
+import { FileText, LogOut } from "lucide-react";
 
 import { useApp } from "../context/AppContext";
+import { useAuth } from "./AuthGate";
 import { getProfile } from "../services/personal";
 import { initials } from "../utils/format";
 import { NAV_GROUPS } from "./nav";
@@ -13,6 +14,7 @@ type Props = {
 
 export default function Sidebar({ open, onNavigate }: Props) {
   const { page, setPage } = useApp();
+  const { mode, user, signOut } = useAuth();
   const [profile, setProfile] = useState<any>(null);
 
   // Re-read the profile when the page changes so the name stays fresh after saving.
@@ -92,6 +94,22 @@ export default function Sidebar({ open, onNavigate }: Props) {
             </div>
           </div>
         </div>
+
+        {mode === "production" && user && (
+          <div className="user-chip__meta" style={{ marginTop: 10 }}>
+            Signed in as {user.email}
+          </div>
+        )}
+
+        <button
+          type="button"
+          className="nav-item signout"
+          onClick={signOut}
+          style={{ marginTop: 10 }}
+        >
+          <LogOut size={18} />
+          Sign out
+        </button>
       </div>
     </aside>
   );
