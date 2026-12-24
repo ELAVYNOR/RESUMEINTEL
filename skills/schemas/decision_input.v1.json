@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "decision_input.v1",
+  "type": "object",
+  "properties": {
+    "job": {
+      "type": "object"
+    },
+    "drafts": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "remaining_budget": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "job",
+    "drafts"
+  ]
+}

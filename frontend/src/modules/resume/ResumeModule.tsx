@@ -14,15 +14,14 @@ import {
 } from "lucide-react";
 
 import {
-  generateDefaultResume,
-  generateResume,
-  generateResumeFromTitle,
   getProviders,
   type ProfileType,
   type Provider,
   type ProviderStatus,
   type ResumeLevel,
 } from "../../services/api";
+import { cancelRun, getRun, startRun, type RunEvent, type QitoMetrics } from "../../services/runs";
+import ReviewPanel from "../../components/ReviewPanel";
 
 import Container from "../../components/ui/Container";
 import SectionHeader from "../../components/ui/SectionHeader";
@@ -49,6 +48,44 @@ const ROLE_SUGGESTIONS = [
   "Python Developer",
   "AEM Developer",
 ];
+
+const RUN_KEY = "resumeai.runId";
+
+const STAGES: Record<string, string> = {
+  queued: "Queued",
+  analyze_jd: "Job analyst",
+  rag_retrieve: "Evidence retrieval",
+  rank_and_match: "Matching agent",
+  strategy: "Resume planner",
+  generate_content: "Writer",
+  critic: "Writing checks",
+  finalize: "Assembling draft",
+  review: "Reviewers",
+  draft_audit: "Evidence auditor",
+  ats_review: "ATS reviewer",
+  hr_review: "HR reviewer",
+  technical_review: "Technical reviewer",
+  improve: "Improver",
+  decide: "Draft selection",
+  evaluate_ats: "Scoring",
+  rendering: "Rendering PDF",
+  pdf_verification: "Checking the PDF",
+  layout_review: "Layout reviewer",
+  final_review: "Final HR reviewer",
+  final_correction: "Final correction",
+  verification: "Verification",
+};
+
+function runStorage(value?: string | null): string | null {
+  try {
+    if (value === undefined) return sessionStorage.getItem(RUN_KEY);
+    if (value === null) sessionStorage.removeItem(RUN_KEY);
+    else sessionStorage.setItem(RUN_KEY, value);
+  } catch {
+    /* storage blocked: a refresh simply cannot resume */
+  }
+  return null;
+}
 
 function scoreTone(value: number): "ok" | "accent" | "danger" {
   if (value >= 80) return "ok";
@@ -77,7 +114,8 @@ export default function ResumeModule() {
   });
   const [provider, setProvider] = useState<Provider>(() => {
     try {
-      return localStorage.getItem("resumeai.provider") === "meta" ? "meta" : "gemini";
+      const saved = localStorage.getItem("resumeai.provider");
+      return saved === "meta" || saved === "openrouter" ? saved : "gemini";
     } catch {
       return "gemini";
     }
@@ -85,7 +123,13 @@ export default function ResumeModule() {
   const [providers, setProviders] = useState<ProviderStatus | null>(null);
   const [version, setVersion] = useState(0);
   const [keysOpen, setKeysOpen] = useState(false);
-  const [loadingStep, setLoadingStep] = useState(0);
+  const [qito, setQito] = useState<QitoMetrics | null>(null);
+  const [events, setEvents] = useState<RunEvent[]>([]);
+  const [runId, setRunId] = useState<string | null>(null);
+  const [canceling, setCanceling] = useState(false);
+  const [stale, setStale] = useState(false);
+  const busy = useRef(false);
+  const alive = useRef(true);
   const resultsRef = useRef<HTMLDivElement>(null);
   const skillMatch = result?.skill_match;
   const topProjects = result?.top_projects;
@@ -112,7 +156,7 @@ export default function ResumeModule() {
     getProviders()
       .then((status) => {
         setProviders(status);
-        setProvider((current) => (status[current].available ? current : status.default));
+        setProvider((current) => (localStorage.getItem("resumeai.provider") && status[current]?.available ? current : status.default));
       })
       .catch(() => setProviders(null));
   }
@@ -120,18 +164,98 @@ export default function ResumeModule() {
   useEffect(refreshProviders, []);
 
   useEffect(() => {
-    if (!loading) {
-      setLoadingStep(0);
+    alive.current = true;
+    const saved = runStorage();
+    if (saved && !busy.current) void follow(saved);
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  // Editing the inputs makes the shown files out of date.
+  useEffect(() => {
+    setStale(true);
+  }, [jobDescription, title, level, mode, highlight, profileType, provider]);
+
+  function fail(status: number | undefined, detail: any) {
+    if (status === 412 && detail?.code === "api_key_required") {
+      toast.info("Add your API key to generate a resume.");
+      setKeysOpen(true);
       return;
     }
-    setLoadingStep(0);
-    const timer = window.setInterval(() => {
-      setLoadingStep((step) => Math.min(step + 1, 2));
-    }, 1400);
-    return () => window.clearInterval(timer);
-  }, [loading]);
+    toast.error(
+      typeof detail === "string" && (status === 400 || status === 409)
+        ? detail
+        : "Unable to generate resume. Please check your information and try again."
+    );
+  }
 
-  const providerName = provider === "meta" ? "Meta" : "Gemini";
+  // Poll one run until it ends. Events are ordered by sequence number.
+  async function follow(id: string) {
+    busy.current = true;
+    setLoading(true);
+    setRunId(id);
+    setEvents([]);
+    setQito(null);
+    let last = 0;
+    let errors = 0;
+
+    while (alive.current) {
+      try {
+        const view = await getRun(id, last);
+        errors = 0;
+        setQito(view.qito ?? null);
+        setCanceling(view.status === "canceling");
+        const fresh = view.events.filter((e) => e.sequence > last);
+        if (fresh.length) {
+          last = fresh[fresh.length - 1].sequence;
+          setEvents((all) => [...all, ...fresh]);
+        }
+        if (view.terminal) {
+          if (view.result) {
+            setResult(view.result);
+            setStale(false);
+            setVersion((v) => v + 1);
+            toast.success("Resume generated.");
+          } else if (view.status === "canceled") {
+            toast.info("Generation canceled.");
+          } else {
+            fail(view.error?.status, view.error?.detail);
+          }
+          break;
+        }
+      } catch (err) {
+        console.error(err);
+        errors += 1;
+        const gone = axios.isAxiosError(err) && err.response?.status === 404;
+        if (gone || errors >= 10) {
+          toast.error("Lost the connection to this generation.");
+          break;
+        }
+      }
+      await new Promise((done) => window.setTimeout(done, 1200));
+    }
+
+    if (!alive.current) return;
+    runStorage(null);
+    busy.current = false;
+    setRunId(null);
+    setCanceling(false);
+    setLoading(false);
+  }
+
+  async function cancel() {
+    if (!runId) return;
+    try {
+      const view = await cancelRun(runId);
+      setCanceling(view.status === "canceling");
+    } catch (err) {
+      console.error(err);
+      toast.error("Unable to cancel.");
+    }
+  }
+
+  const providerName = provider === "openrouter" ? "OpenRouter" : provider === "meta" ? "Meta" : "Gemini";
 
   // Bring the results into view after each successful generation.
   useEffect(() => {
@@ -152,41 +276,28 @@ export default function ResumeModule() {
       return;
     }
 
+    if (busy.current) return;
+    busy.current = true;
     setLoading(true);
 
+    const common = { provider, profile_type: profileType };
+    const payload =
+      mode === "default"
+        ? common
+        : mode === "title"
+        ? { ...common, title: title.trim(), level, highlight }
+        : { ...common, job_description: jobDescription, highlight };
+
     try {
-      const data =
-        mode === "default"
-          ? await generateDefaultResume(provider, profileType)
-          : mode === "title"
-          ? await generateResumeFromTitle(title.trim(), level, highlight, provider, profileType)
-          : await generateResume(jobDescription, highlight, provider, profileType);
-      setResult(data);
-      setVersion((v) => v + 1);
-      toast.success("Resume generated.");
+      const run = await startRun(mode, payload, `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+      runStorage(run.run_id);
+      await follow(run.run_id);
     } catch (err) {
       console.error(err);
-      if (
-        axios.isAxiosError(err) &&
-        err.response?.status === 412 &&
-        err.response.data?.detail?.code === "api_key_required"
-      ) {
-        toast.info("Add your API key to generate a resume.");
-        setKeysOpen(true);
-        return;
-      }
-      const detail =
-        axios.isAxiosError(err) && typeof err.response?.data?.detail === "string"
-          ? err.response.data.detail
-          : null;
-      const isBadRequest = axios.isAxiosError(err) && err.response?.status === 400;
-      toast.error(
-        detail && isBadRequest
-          ? detail
-          : "Unable to generate resume. Please check your information and try again."
-      );
-    } finally {
+      busy.current = false;
       setLoading(false);
+      if (axios.isAxiosError(err)) fail(err.response?.status, err.response?.data?.detail);
+      else fail(undefined, null);
     }
   }
 
@@ -296,7 +407,7 @@ export default function ResumeModule() {
             </div>
 
             <div className="segmented" role="tablist" aria-label="AI provider">
-              {(["gemini", "meta"] as Provider[]).map((name) => {
+              {(["gemini", "meta", "openrouter"] as Provider[]).map((name) => {
                 const info = providers?.[name];
                 const missing = providers !== null && !info?.available;
 
@@ -309,12 +420,12 @@ export default function ResumeModule() {
                     disabled={missing}
                     title={
                       missing
-                        ? `Add the ${name === "meta" ? "META" : "GOOGLE"} key and model to .env`
+                        ? `Add the ${name === "openrouter" ? "OPENROUTER" : name === "meta" ? "META" : "GOOGLE"} key and model to .env`
                         : info?.model || undefined
                     }
                     onClick={() => chooseProvider(name)}
                   >
-                    {name === "meta" ? "Meta" : "Gemini"}
+                    {name === "openrouter" ? "OpenRouter" : name === "meta" ? "Meta" : "Gemini"}
                   </button>
                 );
               })}
@@ -335,7 +446,7 @@ export default function ResumeModule() {
           <div className="stack">
             <p className="prose">
               A general-purpose resume you can use anywhere, with no edits.
-              It is not tailored to any job. It uses your profile summary,
+              It is not tailored to any job. It uses a short summary written from your details,
               your strongest technical skills, your experience and your top
               3 projects.
             </p>
@@ -399,21 +510,52 @@ export default function ResumeModule() {
       {loading && (
         <div className="gen-progress" aria-live="polite">
           <ol>
-            {["Analyzing job keywords", "Ranking top projects", "Fitting to 1 page"].map((phase, index) => (
+            {Array.from(
+              new Map(events.map((e) => [`${e.stage}:${e.revision}`, e])).values()
+            ).map((e) => (
               <li
-                key={phase}
-                className={index < loadingStep ? "is-done" : index === loadingStep ? "is-active" : ""}
+                key={`${e.stage}:${e.revision}`}
+                className={e.state === "done" ? "is-done" : "is-active"}
               >
-                <span aria-hidden="true">{index < loadingStep ? "✓" : index === loadingStep ? "◌" : "○"}</span>
-                {phase}
+                <span aria-hidden="true">
+                  {e.state === "done" ? "✓" : e.state === "failed" ? "✕" : "◌"}
+                </span>
+                {STAGES[e.stage] ?? e.stage.replace(/_/g, " ")}
+                {e.revision ? ` (revision ${e.revision})` : ""}
+                {e.state === "failed" ? " unavailable" : ""}
               </li>
             ))}
           </ol>
           <div className="skeleton" style={{ height: 14, width: "72%" }} />
-          <div className="skeleton" style={{ height: 14, width: "94%" }} />
-          <div className="skeleton" style={{ height: 14, width: "58%" }} />
+          <Button variant="secondary" size="sm" onClick={cancel} disabled={!runId || canceling}>
+            {canceling ? "Canceling…" : "Cancel"}
+          </Button>
         </div>
       )}
+      <section className="gen-progress" aria-live="polite">
+        <strong>QITO · API optimization</strong>
+        <p>{qito?.dispatches ? `${qito.dispatches} API dispatches traced` : "Waiting for API activity"}</p>
+        {qito && <>
+          <p>Validated cache hits: {qito.cache_hits ?? 0}</p><p>Semantic passes: {qito.semantic_passes ?? 0} · Full-context fallbacks: {qito.semantic_fallbacks ?? 0}</p>
+        </>}
+        {qito && (qito.dispatches > 0 || qito.trace.length > 0) && <>
+          <p>Without prompt compression (estimated text input): {qito.before.toLocaleString()}</p>
+          <p>With prompt compression (estimated text input): {qito.after.toLocaleString()}</p>
+          <p>Estimated text tokens saved: {(qito.before - qito.after).toLocaleString()}</p>
+          <p>Provider-reported input: {qito.input_reports ? qito.input.toLocaleString() : "Unavailable"} ({qito.input_reports}/{qito.dispatches} reports)</p>
+          <p>Provider-reported output: {qito.output_reports ? qito.output.toLocaleString() : "Unavailable"} ({qito.output_reports}/{qito.dispatches} reports)</p>
+          <p>Actual total tokens: {qito.total_reports ? qito.total?.toLocaleString() : "Unavailable"} ({qito.total_reports ?? 0}/{qito.dispatches} reports)</p>
+          <p>Reported reasoning tokens: {qito.reasoning_reports ? qito.reasoning?.toLocaleString() : "Unavailable"} ({qito.reasoning_reports ?? 0}/{qito.dispatches} reports; not added to total)</p>
+          <p>Without QITO (actual total): Not benchmarked</p>
+          <p>Overall token savings: Not measured</p>
+          <small>Estimates exclude images and provider overhead. No unoptimized API call is made. Retries are included; missing usage is not zero.</small>
+          <details><summary>Live request trace</summary>
+            <ol>{qito.trace.map((event, index) => <li key={index}>
+              {event.provider} · {event.kind === "dispatch" ? `${event.task}: ${event.before} → ${event.after} estimated` : event.kind === "usage" ? `reported input ${event.input ?? "unknown"}, output ${event.output ?? "unknown"}, total ${event.total ?? "unknown"}, reasoning ${event.reasoning ?? "unknown"}${event.model ? ` · ${event.model}` : ""}` : `${event.kind} · ${event.task ?? ""}`}
+            </li>)}</ol>
+          </details>
+        </>}
+      </section>
       <div className="keys-row">
         <Button variant="secondary" size="sm" icon={<KeyRound size={14} />} onClick={() => setKeysOpen(true)}>
           API keys
@@ -426,6 +568,11 @@ export default function ResumeModule() {
         <div className="workspace__results">
           <div ref={resultsRef} className="stack section-gap" style={{ scrollMarginTop: 84 }}>
           <h2 className="section-title">Your results</h2>
+          {stale && (
+            <p className="label" role="status">
+              Inputs changed after this resume was made. Generate again to update the files.
+            </p>
+          )}
 
           <Card
             title="ATS analysis"
@@ -466,11 +613,21 @@ export default function ResumeModule() {
               })}
             </div>
 
+            {result.ai_status === "fallback" && (
+              <p className="label" role="status" style={{ marginTop: 16 }}>
+                Some parts did not come from the AI:{" "}
+                {result.diagnostics?.fallbacks
+                  ?.map((item: { stage: string; reason: string }) =>
+                    `${item.stage.replace(/_/g, " ")} (${item.reason})`)
+                  .join(", ")}
+              </p>
+            )}
+
             <RecruiterCheck data={result.recruiter_check} />
 
             {result.provider && (
               <p className="label" style={{ marginTop: 16 }}>
-                Generated with {result.provider === "meta" ? "Meta" : "Gemini"}
+                Generated with {result.provider === "openrouter" ? "OpenRouter" : result.provider === "meta" ? "Meta" : "Gemini"}
                 {result.model ? ` (${result.model})` : ""}
                 {result.seconds ? ` in ${result.seconds} s` : ""}
               </p>
@@ -492,6 +649,8 @@ export default function ResumeModule() {
               </div>
             )}
           </Card>
+
+          <ReviewPanel result={result} />
 
           <div className="result-grid">
             <Card

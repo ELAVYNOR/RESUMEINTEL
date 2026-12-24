@@ -10,6 +10,7 @@ CATEGORY_LABELS = {
     "languages": "Programming languages",
     "ai_ml": "AI and machine learning",
     "databases": "Databases",
+    "security": "Security",
     "cs_fundamentals": "Computer science fundamentals",
     "tools": "Tools and frameworks",
     "cloud": "Cloud platforms",

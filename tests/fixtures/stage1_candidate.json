@@ -1,0 +1,21 @@
+{
+  "profile": {"first_name": "Test", "last_name": "Candidate", "professional_title": "B.Tech Student"},
+  "contact": {"email": "test@example.com", "phone": "0000000000"},
+  "summary": {"summary": "Saved summary text written by the candidate."},
+  "skills": {
+    "languages": {"enabled": true, "skills": [{"name": "Python"}, {"name": "SQL"}]},
+    "ai_ml": {"enabled": true, "skills": [{"name": "LangGraph"}, {"name": "RAG"}, {"name": "Scikit-learn"}]},
+    "security": {"enabled": true, "skills": [{"name": "Nmap"}, {"name": "Wireshark"}]},
+    "tools": {"enabled": true, "skills": [{"name": "FastAPI"}, {"name": "Docker"}, {"name": "Linux"}]},
+    "databases": {"enabled": true, "skills": [{"name": "PostgreSQL"}]}
+  },
+  "education": [{"degree": "Bachelor of Technology", "college": "Example College", "end_date": "2027"}],
+  "experience": [],
+  "certifications": [],
+  "achievements": [],
+  "projects": [
+    {"title": "Rag Helper", "technologies": ["Python", "LangGraph", "RAG"], "highlights": ["Built a retrieval workflow that drafts answers from stored project notes."]},
+    {"title": "Risk Scorer", "technologies": ["Python", "Scikit-learn", "PostgreSQL"], "highlights": ["Trained a classifier that flags unusual return requests for manual review."]},
+    {"title": "Scan Kit", "technologies": ["Python", "Nmap", "Linux"], "highlights": ["Wrote scripts that list open services on lab machines and save reports."]}
+  ]
+}

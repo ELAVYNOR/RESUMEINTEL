@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "review_output.v1",
+  "type": "object",
+  "properties": {
+    "dimensions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 100
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "severity": {
+            "enum": [
+              "blocker",
+              "major",
+              "minor"
+            ]
+          },
+          "category": {
+            "enum": [
+              "factual",
+              "presentation",
+              "candidate_gap"
+            ]
+          },
+          "item_id": {
+            "type": "string"
+          },
+          "rationale": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "evidence_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "severity",
+          "category",
+          "item_id",
+          "rationale",
+          "action"
+        ]
+      }
+    },
+    "strengths": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "verdict": {
+      "enum": [
+        "ready",
+        "revise",
+        "insufficient_evidence"
+      ]
+    }
+  },
+  "required": [
+    "dimensions",
+    "findings"
+  ]
+}

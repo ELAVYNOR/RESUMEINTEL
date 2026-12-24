@@ -1,0 +1,127 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "analysis_output.v1",
+ "type": "object",
+ "properties": {
+  "role": {
+   "type": "string"
+  },
+  "level": {
+   "type": "string"
+  },
+  "domain": {
+   "type": "string"
+  },
+  "requirements": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "text": {
+      "type": "string"
+     },
+     "term": {
+      "type": "string"
+     },
+     "priority": {
+      "enum": [
+       "mandatory",
+       "preferred",
+       "inferred"
+      ]
+     },
+     "type": {
+      "enum": [
+       "skill",
+       "responsibility",
+       "qualification",
+       "soft_skill"
+      ]
+     },
+     "aliases": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "queries": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "source_types": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "rationale": {
+      "type": "string"
+     },
+     "uncertain": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "id",
+     "text",
+     "term",
+     "priority",
+     "type"
+    ]
+   }
+  },
+  "responsibilities": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "preferences": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "ambiguities": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "keywords": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "needed_categories": {
+   "type": "array",
+   "items": {
+    "enum": [
+     "languages",
+     "ai_ml",
+     "security",
+     "databases",
+     "tools",
+     "cloud",
+     "cs_fundamentals",
+     "soft_skills"
+    ]
+   }
+  }
+ },
+ "required": [
+  "role",
+  "level",
+  "domain",
+  "requirements",
+  "responsibilities",
+  "keywords",
+  "needed_categories"
+ ]
+}

@@ -1,0 +1,31 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "match_input.v1",
+ "type": "object",
+ "properties": {
+  "requirements": {
+   "type": "array",
+   "items": {
+    "type": "object"
+   }
+  },
+  "evidence": {
+   "type": "array",
+   "items": {
+    "type": "object"
+   }
+  },
+  "retrieval_hints": {
+   "type": "object"
+  },
+  "profile_type": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "requirements",
+  "evidence",
+  "retrieval_hints",
+  "profile_type"
+ ]
+}

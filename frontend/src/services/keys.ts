@@ -1,6 +1,6 @@
 import axios from "axios";
 
-export type KeyProvider = "gemini" | "meta";
+export type KeyProvider = "gemini" | "meta" | "openrouter";
 
 export type KeyStatus = {
   saved: boolean;

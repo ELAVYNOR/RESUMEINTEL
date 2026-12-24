@@ -119,6 +119,20 @@ def find_profile_photo(assets_dir=None) -> Path:
     return photos[0]
 
 
+def _shrink_photo(path: Path) -> str:
+    """Resize the copied photo so the PDF stays small."""
+    from PIL import Image, ImageOps
+
+    with Image.open(path) as image:
+        image = ImageOps.exif_transpose(image).convert("RGB")
+        image.thumbnail((360, 440))
+        target = path.with_name("photo.jpg")
+        image.save(target, "JPEG", quality=85, optimize=True)
+    if target != path:
+        path.unlink(missing_ok=True)
+    return "../assets/photo.jpg"
+
+
 def copy_default_photo(photo_path=None):
     """Copy the profile photo into generated assets."""
     if photo_path is None:
@@ -132,8 +146,9 @@ def copy_default_photo(photo_path=None):
                 assets_out = out_dir("assets")
                 for old in assets_out.glob("photo.*"):
                     old.unlink(missing_ok=True)
-                (assets_out / "photo.jpg").write_bytes(stored[0])
-                return "../assets/photo.jpg"
+                stored_photo = assets_out / "photo.jpg"
+                stored_photo.write_bytes(stored[0])
+                return _shrink_photo(stored_photo)
             if is_production():
                 raise PhotoError("Upload your photo in the Profile section first.")
     source = Path(photo_path) if photo_path else find_profile_photo()
@@ -157,7 +172,7 @@ def copy_default_photo(photo_path=None):
     )
 
     # Path relative to generated/html/resume_photo.html
-    return f"../assets/photo{extension}"
+    return _shrink_photo(destination)
 
 
 # =========================================================

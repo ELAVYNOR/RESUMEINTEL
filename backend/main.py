@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import os
 import time
@@ -10,7 +11,9 @@ from starlette.middleware.sessions import SessionMiddleware
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from backend.ai import diagnostics
 from backend.ai.routes import router as ai_router
+from backend.ai.skill_registry import registry
 from backend.ai.analyzer import active_provider, provider_status, use_provider
 from backend.api.achievements import router as achievements_router
 from backend.api.certifications import router as certifications_router
@@ -36,6 +39,10 @@ from backend.resume.engine import generate_resume
 from backend.resume.highlighter import collect_keywords
 from backend.generator.html_generator import generate_html
 from backend.generator.pdf_generator import generate_pdfs
+from backend.generator.artifacts import publish, user_lock
+from backend.ai import progress
+from backend.ai.final_review import finalize
+from backend.api.runs import build_runs_router
 from backend.utils.timing import timed
 from backend.security.auth import router as auth_router
 from backend.security.config import is_production, require_production_secrets
@@ -49,6 +56,9 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(name)s %(message)s",
 )
+
+# Fail at start-up, not in the middle of a request, if a skill file is broken.
+registry.validate()
 
 PRODUCTION = is_production()
 if PRODUCTION:
@@ -164,49 +174,56 @@ def run_resume_pipeline(
             job_description,
             confirmed_skills=confirmed_skills,
             target_title=target_title,
+            profile_type=profile_type,
         )
         resume = result["resume"]
-
-        if profile_type == "experienced" and not target_title:
-            title = resume.header.get("professional_title", "")
-            resume.header["professional_title"] = (
-                title.removeprefix("Aspiring ").split(" | ")[0]
-            )
 
         # Job keywords to bold. Empty when the user unticked the box,
         # in which case the HTML is generated exactly as before.
         keywords = (
             collect_keywords(result["analysis"]) if highlight else []
         )
-        highlighted_keywords: list[str] = []
 
-        with timed("html"):
-            html_file = generate_html(
-                resume,
-                template_name="ats_one_page.html",
-                highlight_keywords=keywords,
-                highlight_report=highlighted_keywords,
-                profile_type=profile_type,
-            )
-            photo_html_file = (
-                generate_html(
-                    resume,
-                    template_name="ats_one_page_photo.html",
+        def render(current, layout=0):
+            highlighted_keywords: list[str] = []
+            with timed("html"):
+                jobs = [(generate_html(
+                    current,
+                    template_name="ats_one_page.html",
                     highlight_keywords=keywords,
+                    highlight_report=highlighted_keywords,
                     profile_type=profile_type,
-                )
-                if include_photo
-                else None
-            )
+                ), "resume.pdf")]
+                if include_photo:
+                    jobs.append((generate_html(
+                        current,
+                        template_name="ats_one_page_photo.html",
+                        highlight_keywords=keywords,
+                        profile_type=profile_type,
+                    ), "resume_photo.pdf"))
+            fits: list = []
+            with timed("pdf"):
+                pdfs = generate_pdfs(jobs, collect_keywords(result["analysis"]), fits,
+                                     layout)
+            return [{"name": pdf.stem, "html": html, "pdf": pdf,
+                     "photo": pdf.stem == "resume_photo",
+                     "highlighted": highlighted_keywords, **fit}
+                    for (html, _), pdf, fit in zip(jobs, pdfs, fits)]
 
-        pdf_jobs = [(html_file, "resume.pdf")]
-        if photo_html_file:
-            pdf_jobs.append((photo_html_file, "resume_photo.pdf"))
-        with timed("pdf"):
-            pdf_files = generate_pdfs(pdf_jobs)
+        with user_lock():
+            progress.check()
+            variants, verification = finalize(render, resume, result["context"])
+            progress.check()                        # never publish a canceled run
+            artifact_id, files = publish(variants)
+        for item in verification["variants"]:       # the download is what was reviewed
+            data = files[item["variant"]]["pdf"].read_bytes()
+            if hashlib.sha256(data).hexdigest() != item["sha256"]:
+                raise RuntimeError("Published PDF does not match the reviewed PDF.")
 
-        pdf_file = pdf_files[0]
-        photo_pdf_file = pdf_files[1] if photo_html_file else None
+        verification["artifact_id"] = artifact_id
+        html_file, pdf_file = files["resume"]["html"], files["resume"]["pdf"]
+        photo_html_file = files.get("resume_photo", {}).get("html")
+        photo_pdf_file = files.get("resume_photo", {}).get("pdf")
 
         response = {
             "resume": resume,
@@ -216,13 +233,16 @@ def run_resume_pipeline(
             "skill_score": result["ats_score"]["skill_score"],
             "project_score": result["ats_score"]["project_score"],
             "skill_match": result["skill_match"],
+            "review": result.get("review"),
+            "verification": verification,
+            "title_check": result["title_check"],
             "skill_gap_recommendations": result[
                 "skill_gap_recommendations"
             ],
             "top_projects": result["project_ranking"]["top_projects"],
             # Keywords that were actually bolded (empty when highlighting
             # is off or nothing matched).
-            "highlighted_keywords": highlighted_keywords,
+            "highlighted_keywords": variants[0]["highlighted"],
             # Existing response fields — preserved.
             "html": public_path(html_file),
             "pdf": public_path(pdf_file),
@@ -234,6 +254,10 @@ def run_resume_pipeline(
             "model": provider_status()[active_provider()]["model"],
             "seconds": round(time.perf_counter() - started_at, 1),
         }
+        report = diagnostics.snapshot()
+        if report:
+            response["ai_status"] = report["status"]
+            response["diagnostics"] = report
 
         if extra:
             response.update(extra)
@@ -252,6 +276,11 @@ def run_resume_pipeline(
         logging.getLogger(__name__).exception(
             "Resume generation failed"
         )
+        if "429" in str(e) or "RESOURCE_EXHAUSTED" in str(e):
+            raise HTTPException(
+                status_code=400,
+                detail="AI provider limit reached. Wait a minute and try again.",
+            ) from e
         raise HTTPException(
             status_code=500,
             detail="Unable to generate resume. Check backend logs.",
@@ -261,7 +290,7 @@ def run_resume_pipeline(
 @app.post("/generate")
 def generate(request: ConfirmedResumeRequest):
     try:
-        with use_provider(request.provider):
+        with use_provider(request.provider), diagnostics.run():
             return run_resume_pipeline(
                 request.job_description,
                 confirmed_skills=request.confirmed_skills,
@@ -278,11 +307,12 @@ def generate(request: ConfirmedResumeRequest):
 @app.post("/generate/title")
 def generate_from_title(request: TitleResumeRequest):
     try:
-        with use_provider(request.provider):
+        with use_provider(request.provider), diagnostics.run():
             title = clean_title(request.title)
             job_description = build_job_description_from_title(
                 title,
-                request.level,
+                "Experienced (2 or more years)"
+                if request.profile_type == "experienced" else request.level,
             )
 
             return run_resume_pipeline(
@@ -320,7 +350,7 @@ def generate_from_title(request: TitleResumeRequest):
 def generate_default(request: DefaultResumeRequest):
     """General-purpose resume: no job description or title needed."""
     try:
-        with use_provider(request.provider):
+        with use_provider(request.provider), diagnostics.run():
             job_description, title = build_default_job_description()
 
             return run_resume_pipeline(
@@ -342,3 +372,14 @@ def generate_default(request: DefaultResumeRequest):
             status_code=500,
             detail="Unable to generate the default resume. Check backend logs.",
         ) from e
+
+
+app.include_router(build_runs_router(
+    {"jd": generate, "title": generate_from_title, "default": generate_default}
+))
+
+
+@app.on_event("shutdown")
+def close_database_pool():
+    from backend.storage import db
+    db.close_pool()

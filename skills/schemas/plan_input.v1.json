@@ -1,0 +1,60 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "plan_input.v1",
+ "type": "object",
+ "properties": {
+  "job": {
+   "type": "object"
+  },
+  "matches": {
+   "type": "array",
+   "items": {
+    "type": "object"
+   }
+  },
+  "projects": {
+   "type": "array",
+   "items": {
+    "type": "object"
+   }
+  },
+  "experience": {
+   "type": "array",
+   "items": {
+    "type": "object"
+   }
+  },
+  "skill_pool": {
+   "type": "object"
+  },
+  "certifications": {
+   "type": "array",
+   "items": {
+    "type": "object"
+   }
+  },
+  "achievements": {
+   "type": "array",
+   "items": {
+    "type": "object"
+   }
+  },
+  "budget": {
+   "type": "object"
+  },
+  "profile_type": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "job",
+  "matches",
+  "projects",
+  "experience",
+  "skill_pool",
+  "certifications",
+  "achievements",
+  "budget",
+  "profile_type"
+ ]
+}

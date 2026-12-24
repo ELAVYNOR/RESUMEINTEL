@@ -1,3 +1,4 @@
+# backend/resume/builder.py
 import copy
 
 from backend.models.resume_object import ResumeObject
@@ -8,7 +9,13 @@ def build_resume(
     summary,
     skills,
     projects,
+    draft=None,
 ):
+    """Assemble the resume. With a draft, its reviewed sections are used as they are."""
+    source = draft or {}
+
+    def section(name):
+        return copy.deepcopy(source[name] if draft else personal.get(name, []))
 
     return ResumeObject(
 
@@ -25,22 +32,11 @@ def build_resume(
 
         projects=(projects or [])[:3],
 
-        education=personal.get(
-            "education",
-            []
-        ),
+        education=section("education"),
 
-        experience=copy.deepcopy(
-            personal.get("experience", [])
-        ),
+        experience=section("experience"),
 
-        certifications=personal.get(
-            "certifications",
-            []
-        ),
+        certifications=section("certifications"),
 
-        achievements=personal.get(
-            "achievements",
-            []
-        ),
+        achievements=section("achievements"),
     )

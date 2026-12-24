@@ -1,5 +1,7 @@
+# backend/ai/keyword_guard.py
 """Keep project bullets honest, technically sharp, and grounded in project evidence."""
 
+import json
 import re
 
 MAX_BULLETS = 3
@@ -9,6 +11,8 @@ MAX_TECH_SHOWN = 6
 
 # Only ban empty marketing buzzwords; keep real systems-engineering adjectives.
 BANNED_WORDS = {
+    # Absolute claims that cannot be proven
+    "eliminate", "eliminated", "eliminates", "guarantee", "guarantees", "guaranteed",
     "leveraged", "leveraging", "spearheaded", "orchestrated", "utilized",
     "utilizing", "synergy", "seamless", "seamlessly", "cutting-edge",
     "state-of-the-art", "innovative", "holistic", "dynamic",
@@ -212,19 +216,43 @@ def display_technologies(project: dict, analysis: dict) -> list:
     return ordered[:MAX_TECH_SHOWN]
 
 
+_DANGLING = {"a", "an", "and", "the", "to", "with", "of", "for", "in", "on", "using", "via", "by", "or"}
+
+
 def _shorten(bullet: str) -> str:
+    """Cut an over-long SAVED highlight at a natural point, never mid-phrase."""
     bullet = " ".join(bullet.split()).rstrip(" .;")
     words = bullet.split()
-    if len(words) <= MAX_WORDS:
+    if len(words) <= HARD_MAX_WORDS:
         return bullet
+    head = bullet
+    while ", " in head and len(head.split()) > HARD_MAX_WORDS:
+        head = head.rsplit(", ", 1)[0]
+    words = head.split()[:HARD_MAX_WORDS]
+    while words and words[-1].casefold().strip(",") in _DANGLING:
+        words.pop()
+    return " ".join(words).rstrip(",")
 
-    cut = ", ".join(bullet.split(", ")[:-1]) if ", " in bullet else ""
-    if cut and 12 <= len(cut.split()) <= HARD_MAX_WORDS:
-        return cut
-    return " ".join(words[:HARD_MAX_WORDS])
+
+def similar(first: str, second: str) -> bool:
+    """True when two bullets say almost the same thing."""
+    a, b = (set(re.findall(r"[a-z0-9+#]{3,}", t.casefold())) for t in (first, second))
+    return bool(a and b) and len(a & b) / min(len(a), len(b)) >= 0.6
 
 
-def validate_bullets(bullets: list, project: dict, analysis: dict) -> tuple[list, list]:
+_FRONTEND_AS_BACKEND = re.compile(
+    r"back[- ]?end[^.;]*\b(?:using|with)\b[^.;]*\b(?:react|typescript|tailwind|css)\b",
+    re.IGNORECASE,
+)
+
+
+def validate_bullets(
+    bullets: list,
+    project: dict,
+    analysis: dict,
+    max_words: int = HARD_MAX_WORDS,
+    max_bullets: int = MAX_BULLETS,
+) -> tuple[list, list]:
     """Validate generated bullets and return (accepted_bullets, critique_reasons)."""
     supported = project_terms(project)
     asked_technologies = [
@@ -235,11 +263,29 @@ def validate_bullets(bullets: list, project: dict, analysis: dict) -> tuple[list
 
     accepted = []
     critiques = []
+    known_numbers = set(re.findall(r"\d+", json.dumps(project, ensure_ascii=False)))
 
     for raw in bullets or []:
         if not isinstance(raw, str) or not raw.strip():
             continue
-        text = simplify(_shorten(raw))
+        text = simplify(" ".join(raw.split()).rstrip(" .;"))
+
+        if len(text.split()) < 8:
+            critiques.append(f"Bullet '{text[:40]}' is too short to say anything.")
+            continue
+        if len(text.split()) > max_words:
+            critiques.append(f"Bullet '{text[:40]}...' is longer than {max_words} words.")
+            continue
+        invented = [n for n in re.findall(r"\d+", text) if n not in known_numbers]
+        if invented:
+            critiques.append(f"Bullet '{text[:40]}...' has numbers not in the project data: {invented}")
+            continue
+        if _FRONTEND_AS_BACKEND.search(text):
+            critiques.append(f"Bullet '{text[:40]}...' says a frontend tool built the backend.")
+            continue
+        if any(similar(text, other) for other in accepted):
+            critiques.append(f"Bullet '{text[:40]}...' repeats another bullet.")
+            continue
 
         bad_words = [w for w in BANNED_WORDS if has_word(text, w)]
         if bad_words:
@@ -255,10 +301,10 @@ def validate_bullets(bullets: list, project: dict, analysis: dict) -> tuple[list
 
         accepted.append(proper_case(text))
 
-    if len(accepted) < MAX_BULLETS and not critiques:
-        critiques.append(f"Returned {len(accepted)} valid bullets; need exactly {MAX_BULLETS}.")
+    if len(accepted) < max_bullets and not critiques:
+        critiques.append(f"Returned {len(accepted)} valid bullets; need {max_bullets}.")
 
-    return accepted[:MAX_BULLETS], critiques
+    return accepted[:max_bullets], critiques
 
 
 def clean_bullets(bullets: list, project: dict, analysis: dict) -> list:
@@ -270,6 +316,27 @@ def fallback_bullets(project: dict) -> list:
     out = []
     for line in project.get("highlights", []) or []:
         if isinstance(line, str) and line.strip():
-            first = re.split(r"(?<=[.!?])\s", line.strip())[0]
+            first = re.split(r"(?<=[.!?])\s+(?=[A-Z])", line.strip())[0]
             out.append(proper_case(_shorten(first)))
     return out[:MAX_BULLETS]
+
+# --- Stage 4: resume-wide wording checks ---
+GENERIC_PHRASES = (
+    "hard working", "hardworking", "team player", "quick learner", "self motivated",
+    "self-motivated", "go getter", "detail oriented", "detail-oriented",
+    "seeking an opportunity", "seeking opportunities", "results driven", "results-driven",
+)
+MAX_TERM_REPEATS = 6
+
+
+def generic_phrases(text: str) -> list[str]:
+    low = str(text or "").casefold()
+    return [phrase for phrase in GENERIC_PHRASES if phrase in low]
+
+
+def stuffed_terms(text: str, terms: list[str]) -> list[str]:
+    """Job terms repeated so often that it reads as keyword stuffing."""
+    low = str(text or "").casefold()
+    return [t for t in terms
+            if t and len(re.findall(rf"(?<![a-z0-9]){re.escape(t.casefold())}(?![a-z0-9])", low))
+            > MAX_TERM_REPEATS]

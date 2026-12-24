@@ -1,0 +1,60 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "write_input.v1",
+ "type": "object",
+ "properties": {
+  "job": {
+   "type": "object"
+  },
+  "positioning": {
+   "type": "string"
+  },
+  "budget": {
+   "type": "object"
+  },
+  "requested": {
+   "type": "object"
+  },
+  "projects": {
+   "type": "array",
+   "items": {
+    "type": "object"
+   }
+  },
+  "experience": {
+   "type": "array",
+   "items": {
+    "type": "object"
+   }
+  },
+  "achievements": {
+   "type": "array",
+   "items": {
+    "type": "object"
+   }
+  },
+  "background": {
+   "type": "array",
+   "items": {
+    "type": "object"
+   }
+  },
+  "rejected": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  }
+ },
+ "required": [
+  "job",
+  "positioning",
+  "budget",
+  "requested",
+  "projects",
+  "experience",
+  "achievements",
+  "background",
+  "rejected"
+ ]
+}

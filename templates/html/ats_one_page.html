@@ -25,7 +25,8 @@
     <div class="title">{{ header.professional_title }}</div>
     {% endif %}
     <div class="contact">
-        {{ header.city }}, {{ header.state }} | {{ header.phone }} | {{ header.email }}
+        {% set location = [header.city, header.state] | select | join(", ") %}
+        {{ [location, header.phone, header.email] | select | join(" | ") }}
     </div>
     <div class="links">
         {% if header.github %}
@@ -53,7 +54,7 @@
 
 <div class="section" data-section="summary">
 
-    <h2>{{ "Career Objective" if fresher else "Professional Summary" }}</h2>
+    <h2>Summary</h2>
 
     <p>
         {{ summary.content }}
@@ -118,54 +119,34 @@
 
     <div class="skills-grid">
 
-        {% if skills.languages %}
-        <div class="skill-label">Languages:</div>
-        <div class="skill-value">
-            {{ skills.languages | join(", ") }}
-        </div>
+        {% set rows = [
+            ("languages", "Languages"),
+            ("ai_ml", "AI/ML"),
+            ("tools", "Tools"),
+            ("databases", "Databases"),
+            ("security", "Security"),
+            ("cs_fundamentals", "CS Fundamentals"),
+            ("cloud", "Cloud"),
+            ("soft_skills", "Soft Skills")
+        ] %}
+        {% if summary and summary.focus == "security" %}
+        {% set rows = [
+            ("security", "Security"),
+            ("languages", "Languages"),
+            ("tools", "Tools"),
+            ("databases", "Databases"),
+            ("cs_fundamentals", "CS Fundamentals"),
+            ("cloud", "Cloud"),
+            ("ai_ml", "AI/ML"),
+            ("soft_skills", "Soft Skills")
+        ] %}
         {% endif %}
-
-        {% if skills.ai_ml %}
-        <div class="skill-label">AI/ML:</div>
-        <div class="skill-value">
-            {{ skills.ai_ml | join(", ") }}
-        </div>
+        {% for key, label in rows %}
+        {% if skills[key] %}
+        <div class="skill-label">{{ label }}:</div>
+        <div class="skill-value">{{ skills[key] | join(", ") }}</div>
         {% endif %}
-
-        {% if skills.databases %}
-        <div class="skill-label">Databases:</div>
-        <div class="skill-value">
-            {{ skills.databases | join(", ") }}
-        </div>
-        {% endif %}
-
-        {% if skills.cs_fundamentals %}
-        <div class="skill-label">CS Fundamentals:</div>
-        <div class="skill-value">
-            {{ skills.cs_fundamentals | join(", ") }}
-        </div>
-        {% endif %}
-
-        {% if skills.tools %}
-        <div class="skill-label">Tools:</div>
-        <div class="skill-value">
-            {{ skills.tools | join(", ") }}
-        </div>
-        {% endif %}
-
-        {% if skills.cloud %}
-        <div class="skill-label">Cloud:</div>
-        <div class="skill-value">
-            {{ skills.cloud | join(", ") }}
-        </div>
-        {% endif %}
-
-        {% if skills.soft_skills %}
-        <div class="skill-label">Soft Skills:</div>
-        <div class="skill-value">
-            {{ skills.soft_skills | join(", ") }}
-        </div>
-        {% endif %}
+        {% endfor %}
 
     </div>
 
@@ -311,7 +292,7 @@
 {% endset %}
 
 {% if fresher %}
-    {% set ordered = [s_summary, s_education, s_experience, s_projects, s_skills, s_certifications, s_achievements] %}
+    {% set ordered = [s_summary, s_education, s_skills, s_experience, s_projects, s_certifications, s_achievements] %}
 {% else %}
     {% set ordered = [s_summary, s_experience, s_skills, s_projects, s_education, s_certifications] %}
 {% endif %}

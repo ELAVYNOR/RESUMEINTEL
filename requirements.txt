@@ -26,6 +26,7 @@ pydantic==2.13.4
 pydantic_core==2.46.4
 pyee==13.0.1
 pypdf==5.1.0
+pypdfium2==5.15.2
 python-dotenv==1.2.2
 python-multipart==0.0.32
 requests==2.34.2
@@ -42,6 +43,8 @@ websockets==16.1
 beautifulsoup4
 chromadb
 itsdangerous
+jsonschema
+PyYAML
 langgraph
 Pillow
 psycopg[binary,pool]

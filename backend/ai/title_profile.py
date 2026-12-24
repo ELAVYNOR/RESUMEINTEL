@@ -1,3 +1,4 @@
+# backend/ai/title_profile.py
 """Turn a job title (for example "Backend Developer") into a job description.
 
 The generated text then goes through the normal resume pipeline, so skill
@@ -8,8 +9,13 @@ them to emphasise.
 """
 
 import re
+import threading
+from collections import OrderedDict
 
-from backend.ai.analyzer import active_provider, analyze
+from backend.ai import diagnostics
+from backend.ai.llm import generate_text
+from backend.ai.versioning import generation_stamp
+from backend.storage import docstore
 
 
 MAX_TITLE_LENGTH = 80
@@ -43,10 +49,11 @@ Requirements for your answer:
 Return only the job description text.
 """
 
-# (title.casefold(), level) -> job description. Avoids paying for another
-# Gemini call when the same title is generated again (for example after
-# toggling keyword bolding).
-_CACHE: dict[tuple[str, str, str], str] = {}
+# Bounded cache so the same title is not paid for twice. The key includes the
+# user, the model and the skill files, so any change makes a new entry.
+_CACHE: OrderedDict[tuple, str] = OrderedDict()
+_CACHE_SIZE = 64
+_CACHE_LOCK = threading.Lock()
 
 
 def clean_title(title: str) -> str:
@@ -69,17 +76,20 @@ def build_job_description_from_title(
 ) -> str:
     """Return a realistic job description for a job title and level."""
     title = clean_title(title)
-    cache_key = (title.casefold(), level, active_provider())
+    cache_key = (title.casefold(), level, docstore.user_tag(), *generation_stamp())
 
-    if cache_key in _CACHE:
-        return _CACHE[cache_key]
+    with _CACHE_LOCK:
+        if cache_key in _CACHE:
+            _CACHE.move_to_end(cache_key)
+            diagnostics.cache_hit("title_profile")
+            return _CACHE[cache_key]
 
     prompt = TITLE_PROMPT.format(
         title=title.replace('"', "'"),
         level=level,
     )
 
-    response = analyze(prompt, max_output_tokens=900)
+    response = generate_text("title_profile", prompt, max_output_tokens=900)
 
     # Remove markdown fences if Gemini adds them anyway.
     response = response.replace("```text", "").replace("```", "").strip()
@@ -89,6 +99,9 @@ def build_job_description_from_title(
             "Gemini did not return a usable job description for this title."
         )
 
-    _CACHE[cache_key] = response
+    with _CACHE_LOCK:
+        _CACHE[cache_key] = response
+        while len(_CACHE) > _CACHE_SIZE:
+            _CACHE.popitem(last=False)
 
     return response

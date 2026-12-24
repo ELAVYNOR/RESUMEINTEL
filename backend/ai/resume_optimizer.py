@@ -1,40 +1,45 @@
+# backend/ai/resume_optimizer.py
+"""The LangGraph pipeline: analyse, match, plan, write, check, assemble."""
 import copy
 import hashlib
 import json
+import logging
 import threading
 import time
-from pathlib import Path
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, TypedDict
 
 import chromadb
 from langgraph.graph import END, START, StateGraph
 
-from backend.ai.analyzer import active_provider, analyze_job_description
+from backend.ai import diagnostics, improver, progress, resume_writer, reviewers
+from backend.ai.analyzer import (
+    active_provider, analyze_job, provider_status, to_legacy_analysis, with_context)
 from backend.ai.ats_score import calculate_ats_score
-from backend.ai.matcher import match_skills
-from backend.ai.project_ranker import rank_projects
-from backend.ai.keyword_guard import (
-    MAX_BULLETS,
-    display_technologies,
-    fallback_bullets,
-    proper_case,
-    validate_bullets,
-)
-from backend.ai.project_rewriter import draft_projects, load_projects
-from backend.ai.summary_generator import fallback_summary, generate_summary
+from backend.ai.contracts import ResumeDraft, RunResult
+from backend.ai.json_contract import ContractError
+from backend.ai.keyword_guard import display_technologies, proper_case
+from backend.ai.matcher import legacy_skill_match, mentions, names_of, semantic_match
+from backend.ai.project_ranker import coverage, rank_entities
+from backend.ai.skill_registry import registry
+from backend.ai.snapshot import build_snapshot
+from backend.ai.strategy import build_plan
+from backend.ai.summary_generator import fallback_summary
+from backend.ai.versioning import generation_stamp
+from backend.resume.skill_selector import add_confirmed, norm
+from backend.resume.tailor import _newest_first, display_title
+from backend.qito.timing import measure
 from backend.storage import docstore
-from backend.utils.timing import timed
 
-ROOT_DIR = Path(__file__).resolve().parents[2]
-DATA_FILES = (ROOT_DIR / "data" / "personal", ROOT_DIR / "data" / "projects")
 CACHE_SIZE = 16
 MAX_DRAFTS = 2
+HINTS_PER_REQUIREMENT = 4
 _cache: dict[tuple, dict] = {}
 _cache_lock = threading.Lock()
 
 # --- Vector RAG Indexer (ChromaDB) ---
 _chroma_client = chromadb.Client()
-_last_indexed: dict[str, float] = {}
 _index_lock = threading.Lock()
 
 
@@ -43,176 +48,203 @@ def _data_stamp() -> float:
     return docstore.data_stamp()
 
 
-def _get_rag_collection():
-    """Index projects into ChromaDB whenever JSON data updates."""
-    stamp = _data_stamp()
+def _get_rag_collection(snapshot):
+    """Sync this user's index with the snapshot: add, update and delete by ID."""
     tag = docstore.user_tag()
-
     with _index_lock:
-        collection = _chroma_client.get_or_create_collection(name=f"candidate_evidence_{tag}")
-        if stamp <= _last_indexed.get(tag, 0.0) and collection.count() > 0:
-            return collection
+        collection = _chroma_client.get_or_create_collection(
+            name=f"candidate_evidence_{tag}", metadata={"hnsw:space": "cosine"}
+        )
+        stored = collection.get(include=["metadatas"]) if collection.count() else {"ids": [], "metadatas": []}
+        have = {i: (m or {}).get("revision") for i, m in zip(stored["ids"], stored["metadatas"])}
+        current = {e.id: e for e in snapshot.contract.evidence}
 
-        if collection.count() > 0:
-            existing = collection.get()["ids"]
-            if existing:
-                collection.delete(ids=existing)
-
-        docs, metadatas, ids = [], [], []
-
-        projects = docstore.read(ROOT_DIR / "data" / "projects" / "projects.json")
-        if projects:
-            for idx, proj in enumerate(projects):
-                title = str(proj.get("title") or f"Project-{idx}").strip()
-                techs = ", ".join(proj.get("technologies", []))
-                for h_idx, highlight in enumerate(proj.get("highlights", [])):
-                    docs.append(f"{title} ({techs}): {highlight}")
-                    metadatas.append({"source": "project", "title": title})
-                    ids.append(f"proj_{idx}_{h_idx}")
-                if proj.get("architecture"):
-                    docs.append(f"{title} Architecture ({techs}): {proj['architecture']}")
-                    metadatas.append({"source": "project", "title": title})
-                    ids.append(f"proj_{idx}_arch")
-
-        if docs:
-            collection.add(documents=docs, metadatas=metadatas, ids=ids)
-        _last_indexed[tag] = stamp
+        stale = [i for i, revision in have.items()
+                 if i not in current or current[i].revision != revision]
+        if stale:
+            collection.delete(ids=stale)
+        fresh = [e for i, e in current.items() if i not in have or i in stale]
+        if fresh:
+            collection.add(
+                ids=[e.id for e in fresh],
+                documents=[f"{e.text} {', '.join(e.technologies)}".strip() for e in fresh],
+                metadatas=[{"entity_id": e.entity_id, "source_type": e.source_type,
+                            "revision": e.revision} for e in fresh],
+            )
         return collection
 
 
-def retrieve_evidence(job_description: str, titles: list[str], top_k: int = 4) -> dict[str, list[str]]:
-    """Top evidence chunks for EACH selected project."""
-    collection = _get_rag_collection()
+def retrieve_evidence(job, snapshot, top_k: int = HINTS_PER_REQUIREMENT) -> dict[str, list[str]]:
+    """Semantic search for each requirement: {requirement id: [evidence ids]}."""
+    collection = _get_rag_collection(snapshot)
     if collection.count() == 0:
         return {}
-    evidence_map: dict[str, list[str]] = {}
-    for title in titles:
+    hints = {}
+    for requirement in job.requirements:
         results = collection.query(
-            query_texts=[job_description],
+            query_texts=[" ; ".join([requirement.text, *requirement.queries])],
             n_results=min(top_k, collection.count()),
-            where={"title": title},
         )
-        evidence_map[title] = results["documents"][0]
-    return evidence_map
+        hints[requirement.id] = results["ids"][0]
+    return hints
 
 
-# --- LangGraph Agent State & Nodes ---
-class ResumeGraphState(TypedDict):
+def exact_hints(job, snapshot) -> dict[str, list[str]]:
+    """Name and alias matches, which need no search model."""
+    return {
+        r.id: [e.id for e in snapshot.contract.evidence if mentions(e, names_of(r))]
+        for r in job.requirements
+    }
+
+
+class ResumeGraphState(TypedDict, total=False):
     job_description: str
+    profile_type: str
+    snapshot: Any
+    job: Any
     analysis: dict[str, Any]
-    evidence_map: dict[str, list[str]]
+    hints: dict[str, list[str]]
+    report: Any
     skill_match: dict[str, Any]
     project_ranking: dict[str, Any]
+    plan: dict[str, Any]
+    plan_contract: Any
+    selected: list[dict[str, Any]]
+    writing: dict[str, Any]
+    accepted: dict[str, list]
+    missing_sections: bool
+    answer: dict[str, Any]
+    draft_errors: list[str]
+    revision_count: int
     summary: str
     projects: list[dict[str, Any]]
+    draft: dict[str, Any]
+    run: dict[str, Any]
     ats_score: dict[str, Any]
-    selected: list[dict[str, Any]]
-    drafts: dict[str, list]
-    accepted: dict[str, list]
-    critiques: dict[str, list]
-    revision_count: int
     telemetry: dict[str, float]
+    pending: Any
+    target_title: str
+    confirmed: list
+    started: float
+    versions: list
+    cycles: int
+    stop_reason: str
+    history: list
+    review: dict[str, Any]
+
+
+def allow_confirmed(snapshot, confirmed: list) -> None:
+    """Skills the user confirmed count as saved skills (source: the user)."""
+    for category, names in add_confirmed({}, confirmed).items():
+        pool = snapshot.skill_pool.get(category, [])
+        snapshot.skill_pool[category] = list(dict.fromkeys(pool + names))
+
+
+def _timed(state, name: str, started: float) -> dict:
+    spent = state.get("telemetry", {}).get(name, 0)
+    return {**state.get("telemetry", {}),
+            name: round(spent + (time.perf_counter() - started) * 1000, 1)}
 
 
 def _node_analyze_jd(state: ResumeGraphState) -> dict:
     t0 = time.perf_counter()
-    with timed("analysis"):
-        analysis = analyze_job_description(state["job_description"])
-    return {
-        "analysis": analysis,
-        "telemetry": {**state.get("telemetry", {}), "analysis_ms": round((time.perf_counter() - t0) * 1000, 1)},
-    }
+    snapshot = build_snapshot(state["profile_type"])
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        index = pool.submit(with_context(_get_rag_collection), snapshot)
+        job, extra = analyze_job(state["job_description"], state["profile_type"])
+    if index.exception() is not None:
+        logging.getLogger("resumeai.rag").warning(
+            "Index prewarm failed (%s)", type(index.exception()).__name__)
+    return {"snapshot": snapshot, "job": job, "analysis": to_legacy_analysis(job, extra),
+            "telemetry": _timed(state, "analysis_ms", t0)}
 
 
 def _node_rag_retrieve(state: ResumeGraphState) -> dict:
     t0 = time.perf_counter()
-    titles = [p["title"] for p in state["selected"]]
-    evidence_map = retrieve_evidence(state["job_description"], titles)
-    return {
-        "evidence_map": evidence_map,
-        "telemetry": {**state.get("telemetry", {}), "rag_retrieval_ms": round((time.perf_counter() - t0) * 1000, 1)},
-    }
+    job, snapshot = state["job"], state["snapshot"]
+    hints = exact_hints(job, snapshot)
+    try:
+        with measure("retrieval"):
+            found = retrieve_evidence(job, snapshot)
+        for requirement_id, ids in found.items():
+            hints[requirement_id] = list(dict.fromkeys(hints.get(requirement_id, []) + ids))
+    except Exception as error:  # the search model cannot load: exact matching still works
+        logging.getLogger("resumeai.rag").exception("Evidence retrieval failed")
+        diagnostics.fallback("evidence_retrieval", f"exact matching only ({type(error).__name__})")
+    diagnostics.note("retrieval", {
+        "records": len(snapshot.contract.evidence),
+        "hits": {key: len(value) for key, value in hints.items()},
+    })
+    return {"hints": hints, "telemetry": _timed(state, "rag_retrieval_ms", t0)}
 
 
 def _node_rank_and_match(state: ResumeGraphState) -> dict:
     t0 = time.perf_counter()
-    with timed("ranking_and_matching"):
-        project_ranking = rank_projects(state["job_description"])
-        skill_match = match_skills(state["analysis"])
-    by_title = {
-        str(p.get("title") or "").strip(): p
-        for p in (load_projects() or []) if isinstance(p, dict)
+    job, snapshot = state["job"], state["snapshot"]
+    report, extra = semantic_match(job, snapshot, state["hints"])
+    skill_match = legacy_skill_match(job, report, snapshot, extra.get("recommendations", []))
+    ranked = rank_entities("project", job, report, snapshot)
+    diagnostics.note("ranking", {"projects": [{"id": r["id"], "score": r["score"]} for r in ranked]})
+    ranking = {"ranked_projects": ranked, "top_projects": ranked[:snapshot.budget["max_projects"]]}
+    return {"report": report, "skill_match": skill_match, "project_ranking": ranking,
+            "telemetry": _timed(state, "rank_match_ms", t0)}
+
+
+def _node_strategy(state: ResumeGraphState) -> dict:
+    t0 = time.perf_counter()
+    snapshot, job, report = state["snapshot"], state["job"], state["report"]
+    ranked = state["project_ranking"]["ranked_projects"]
+    contract, plan = build_plan(job, report, snapshot, ranked, state["analysis"])
+    # Confirmations are added before review, and only for reported gaps.
+    missing = {norm(s) for s in state["skill_match"].get("missing_skills", [])}
+    confirmed = [s for s in state.get("confirmed", []) if norm(s) in missing]
+    if confirmed:
+        allow_confirmed(snapshot, confirmed)
+        plan["skills"] = add_confirmed(plan["skills"], confirmed)
+        diagnostics.note("confirmed_skills", {"count": len(confirmed)})
+    by_id = {r["id"]: r for r in ranked}
+    ranking = {
+        "ranked_projects": ranked,
+        "top_projects": [by_id[i] for i in plan["projects"]],
+        "coverage": coverage(plan["projects"] + plan["experience"]
+                             + [f"skill-{c}" for c in plan["skills"]], job, report, snapshot),
     }
-    selected = [
-        {**by_title[r["title"]], "title": r["title"]}
-        for r in project_ranking["top_projects"] if r["title"] in by_title
-    ]
-    return {
-        "project_ranking": project_ranking,
-        "skill_match": skill_match,
-        "selected": selected,
-        "telemetry": {**state.get("telemetry", {}), "rank_match_ms": round((time.perf_counter() - t0) * 1000, 1)},
-    }
-
-
-def _saved_summary_text() -> str:
-    try:
-        doc = docstore.read(ROOT_DIR / "data" / "personal" / "summary.json")
-    except Exception:
-        return ""
-    if isinstance(doc, dict):
-        return str(doc.get("summary") or "").strip()
-    return str(doc or "").strip()
-
-
-def _saved_experience() -> list:
-    doc = docstore.read(ROOT_DIR / "data" / "personal" / "experience.json")
-    return doc if isinstance(doc, list) else []
+    selected = [{"id": i, "title": i, "needed": resume_writer.needed(snapshot, i)}
+                for i in plan["projects"] + plan["experience"]
+                if resume_writer.saved_lines(snapshot, i)]
+    return {"plan": plan, "plan_contract": contract, "project_ranking": ranking,
+            "selected": selected, "writing": resume_writer.empty_state(),
+            "telemetry": _timed(state, "strategy_ms", t0)}
 
 
 def _node_generate_content(state: ResumeGraphState) -> dict:
-    """Draft only the projects that do not yet have enough valid bullets."""
+    """Ask for everything that has not yet passed the checks."""
     t0 = time.perf_counter()
-    pending = [
-        p for p in state["selected"]
-        if len(state["accepted"].get(p["title"], [])) < MAX_BULLETS
-    ]
-    with timed("rewrite"):
-        drafts, errors = draft_projects(
-            state["job_description"],
-            pending,
-            state["analysis"],
-            state["evidence_map"],
-            state["critiques"],
-        )
-    spent = state["telemetry"].get("generation_ms", 0)
-    return {
-        "drafts": drafts,
-        "critiques": errors,
-        "revision_count": state["revision_count"] + 1,
-        "telemetry": {**state["telemetry"], "generation_ms": spent + round((time.perf_counter() - t0) * 1000, 1)},
-    }
+    errors = list(state.get("draft_errors", []))
+    try:
+        answer = resume_writer.write(state["job"], state["snapshot"], state["plan"], state["writing"])
+    except (ContractError, RuntimeError, ValueError) as error:
+        diagnostics.validation_failure("resume_draft", [type(error).__name__])
+        errors.append(type(error).__name__)
+        answer = {}
+    return {"answer": answer, "draft_errors": errors,
+            "revision_count": state["revision_count"] + 1,
+            "telemetry": _timed(state, "generation_ms", t0)}
 
 
 def _node_critic(state: ResumeGraphState) -> dict:
-    accepted = dict(state["accepted"])
-    critiques = dict(state["critiques"])
-    for project in state["selected"]:
-        title = project["title"]
-        if title not in state["drafts"]:
-            continue
-        good, problems = validate_bullets(state["drafts"][title], project, state["analysis"])
-        if len(good) >= len(accepted.get(title, [])):
-            accepted[title] = good
-        if len(good) < MAX_BULLETS:
-            critiques[title] = problems
-    return {"accepted": accepted, "critiques": critiques}
+    snapshot, plan = state["snapshot"], state["plan"]
+    writing = resume_writer.review(state["answer"], snapshot, plan, state["analysis"],
+                                   copy.deepcopy(state["writing"]))
+    left = resume_writer.pending(snapshot, plan, writing)
+    return {"writing": writing, "accepted": writing["bullets"],
+            "missing_sections": bool(left["headline"] or left["summary"] or left["achievements"])}
 
 
 def _route_after_critic(state: ResumeGraphState) -> str:
-    incomplete = any(
-        len(state["accepted"].get(p["title"], [])) < MAX_BULLETS
-        for p in state["selected"]
+    incomplete = state.get("missing_sections", False) or any(
+        len(state["accepted"].get(item.get("id", item.get("title")), [])) < item.get("needed", 1)
+        for item in state["selected"]
     )
     if incomplete and state["revision_count"] < MAX_DRAFTS:
         return "generate_content"
@@ -220,94 +252,332 @@ def _route_after_critic(state: ResumeGraphState) -> str:
 
 
 def _node_finalize(state: ResumeGraphState) -> dict:
+    """Assemble the canonical draft. Immutable facts come from the saved records."""
+    snapshot, plan, writing = state["snapshot"], state["plan"], state["writing"]
+    analysis, attempts = state["analysis"], state["revision_count"]
+    claims: dict[str, list[str]] = {}
+
+    def record(entity_id):
+        return copy.deepcopy(snapshot.entities[entity_id]["record"])
+
+    def bullets_for(entity_id):
+        items = resume_writer.fill_bullets(snapshot, entity_id, writing)
+        for n, item in enumerate(items):
+            claims[f"{entity_id}.bullet.{n}"] = item["evidence_ids"]
+        return [item["text"] for item in items]
+
     projects = []
-    for project in state["selected"]:
-        bullets = list(state["accepted"].get(project["title"], []))
-        for extra in fallback_bullets(project):
-            if len(bullets) >= MAX_BULLETS:
-                break
-            if extra not in bullets:
-                bullets.append(extra)
+    for entity_id in plan["projects"]:
+        saved = record(entity_id)
         projects.append({
-            **project,
-            "title": proper_case(project["title"]),
-            "highlights": bullets,
-            "display_technologies": display_technologies(project, state["analysis"]),
-            "reflection_attempts": state["revision_count"],
+            **saved,
+            "id": entity_id,
+            "title": proper_case(saved["title"]),
+            "highlights": bullets_for(entity_id),
+            "display_technologies": display_technologies(saved, analysis),
+            "reflection_attempts": attempts,
         })
-    top = state["project_ranking"]["top_projects"]
+
+    experience = []
+    for entity_id in plan["experience"]:
+        saved = record(entity_id)
+        if resume_writer.saved_lines(snapshot, entity_id):
+            saved["highlights"] = bullets_for(entity_id)
+        experience.append(saved)
+
+    if writing["summary"]:
+        summary = writing["summary"]["text"]
+        claims["summary"] = writing["summary"]["evidence_ids"]
+    else:
+        top = state["project_ranking"]["top_projects"]
+        saved_summary = ""
+        if len(state.get("draft_errors", [])) >= attempts:       # no draft call ever worked
+            doc = docstore.read_all_personal().get("summary") or {}
+            saved_summary = str(doc.get("summary", "") if isinstance(doc, dict) else doc).strip()
+        summary = saved_summary or fallback_summary(top)
+        diagnostics.fallback("summary", f"{'saved' if saved_summary else 'template'} summary used")
+
+    headline = ""
+    if writing["headline"]:
+        headline = writing["headline"]["text"]
+        claims["headline"] = writing["headline"]["evidence_ids"]
+    else:
+        diagnostics.fallback("headline", "saved headline used")
+
+    # Reviewers must see the title that will really be printed.
+    profile = docstore.read_all_personal().get("profile") or {}
+    target = state.get("target_title")
+    shown = target or display_title(
+        profile.get("professional_title"), headline, analysis,
+        [record(i) for i in snapshot.of_type("education")],
+        [record(i) for i in snapshot.of_type("experience")], snapshot.contract.profile_type)
+    if target or shown != headline:
+        claims.pop("headline", None)        # the user's own title is not edited
+
+    achievements = []
+    for entity_id in plan["achievements"]:
+        saved = record(entity_id)
+        written = writing["achievements"].get(entity_id)
+        if written:
+            saved["description"] = written["text"]
+            claims[f"{entity_id}.description"] = written["evidence_ids"]
+        else:
+            diagnostics.fallback("achievements", "saved description used")
+        achievements.append(saved)
+
+    draft = ResumeDraft(
+        run_id=diagnostics.run_id(), provenance="resume_drafting",
+        status="partial" if diagnostics.fallback_count() else "optimized",
+        draft_id=uuid.uuid4().hex, headline=shown, summary=summary,
+        skills=plan["skills"], experience=_newest_first(experience), projects=projects,
+        education=[record(i) for i in snapshot.of_type("education")],
+        certifications=[record(i) for i in plan["certifications"]],
+        achievements=achievements, claim_evidence=claims,
+    )
+
+    return {"projects": projects, "summary": summary, "draft": draft.model_dump()}
+
+
+def _node_review(state: ResumeGraphState) -> dict:
+    """Stage 4: audit and three independent reviews of the latest draft."""
+    t0 = time.perf_counter()
+    snapshot = state["snapshot"]
+    versions = list(state.get("versions", []))
+    draft = state["draft"] if not versions else state["pending"]
+    reports = reviewers.review_draft(draft, state["job"], state["report"], snapshot,
+                                     state["analysis"])
+    versions.append({"draft": draft, "reports": reports,
+                     "items": reviewers.review_items(draft, snapshot)})
+    reason = improver.stop_reason(versions, state.get("cycles", 0), state["started"])
+    return {"versions": versions, "stop_reason": reason,
+            "telemetry": _timed(state, "review_ms", t0)}
+
+
+def _route_after_review(state: ResumeGraphState) -> str:
+    return "decide" if state["stop_reason"] else "improve"
+
+
+def _node_improve(state: ResumeGraphState) -> dict:
+    """Stage 5: one bounded round of targeted edits."""
+    t0 = time.perf_counter()
+    cycle = state.get("cycles", 0) + 1
+    history = list(state.get("history", []))
+    pending, reason = None, ""
     try:
-        summary = generate_summary(state["job_description"], top, _saved_experience())
-    except (RuntimeError, ValueError):
-        summary = _saved_summary_text() or fallback_summary(top)
-    return {"projects": projects, "summary": summary}
+        pending, record = improver.revise(state["versions"][-1], state["job"],
+                                          state["snapshot"], state["analysis"])
+        history.append({"cycle": cycle, **record})
+        hashes = [improver.content_hash(v["draft"]) for v in state["versions"]]
+        if pending is None:
+            reason = "no_valid_change"
+        elif improver.content_hash(pending) in hashes:
+            pending, reason = None, "repeated_draft"
+    except Exception as error:     # keep the best draft already verified
+        diagnostics.partial("draft_revision", f"revision unavailable ({type(error).__name__})")
+        reason = "model_unavailable"
+    return {"pending": pending, "cycles": cycle, "history": history, "stop_reason": reason,
+            "telemetry": _timed(state, "improve_ms", t0)}
+
+
+def _route_after_improve(state: ResumeGraphState) -> str:
+    return "decide" if state["stop_reason"] else "review"
+
+
+def _node_decide(state: ResumeGraphState) -> dict:
+    """Select the best verified draft and record why the work stopped."""
+    t0 = time.perf_counter()
+    snapshot, versions = state["snapshot"], state["versions"]
+    verified = [v for v in versions if not reviewers.blockers(v["reports"])]
+    decision = improver.compare(verified, state["job"]) if len(verified) > 1 else None
+    best = improver.select_best(versions, (decision or {}).get("preferred_draft_id", ""))
+
+    if best is None:            # no factually acceptable draft: restore saved wording
+        closest = min(versions, key=lambda v: len(reviewers.blockers(v["reports"])))
+        restored = improver.restore_saved(closest, snapshot,
+                                          state["project_ranking"]["top_projects"],
+                                          state["analysis"])
+        if restored is None:
+            raise ValueError("The resume did not pass the fact check. "
+                             "Please try again or check your saved records.")
+        diagnostics.fallback("fact_check", "unsupported lines replaced with saved wording")
+        draft, items = restored
+        best = {"draft": {**draft, "status": "partial"}, "items": items,
+                "reports": closest["reports"], "restored": True}
+
+    draft, reports = best["draft"], best["reports"]
+    complete = all(r.status == "optimized" for r in reports.values())
+    status = "partial" if diagnostics.fallback_count() or not complete else "optimized"
+    draft = {**draft, "status": status}
+
+    provider = active_provider()
+    loaded = {d.id: d.version for task in (
+        "job_intelligence", "evidence_matching", "resume_planning", "resume_drafting",
+        "draft_audit", "ats_review", "hr_review", "technical_review",
+        "draft_revision", "draft_decision") for d in registry.documents_for(task)}
+    unresolved = [f.rationale for r in reports.values() for f in r.findings
+                  if f.severity != "minor"]
+    run = RunResult(
+        run_id=draft["run_id"], provenance="optimizer", status=status,
+        selected_draft_id=draft["draft_id"], reviews=list(reports.values()),
+        iterations=state.get("cycles", 0), provider=provider,
+        model=provider_status()[provider]["model"] or "unknown", skill_versions=loaded,
+        latency_ms=sum(state["telemetry"].values()),
+        token_usage=(diagnostics.snapshot() or {}).get("usage", []),
+        unresolved=list(dict.fromkeys(state["report"].gaps + unresolved)),
+        stopping_reason=state["stop_reason"], history=state.get("history", []),
+    )
+    diagnostics.note("decision", {"stopping_reason": state["stop_reason"],
+                                  "drafts": len(versions)})
+
+    review = _public_review(run, best, versions, decision)
+    by_id = {p["id"]: p for p in state["projects"]}
+    projects = [{**by_id[p["id"]], **p} for p in draft["projects"]]
+    return {"draft": draft, "projects": projects, "summary": draft["summary"],
+            "run": run.model_dump(), "review": review,
+            "telemetry": _timed(state, "decide_ms", t0)}
+
+
+def _public_review(run, best: dict, versions: list, decision: dict | None) -> dict:
+    """The review result for the API: readable labels, no evidence or item IDs."""
+    labels = {i["item_id"]: i["label"] for i in best["items"]}
+    reports = best["reports"]
+    findings = [{"reviewer": name, "severity": f.severity, "category": f.category,
+                 "where": labels.get(f.item_id) or (
+                     f.item_id.title() if f.item_id in reviewers.SECTIONS else "Resume"),
+                 "problem": f.rationale, "action": f.action}
+                for name, report in reports.items() for f in report.findings]
+    if best.get("restored"):
+        findings = [f for f in findings if f["severity"] != "blocker"]
+    return {
+        "status": run.status,
+        "draft_id": best["draft"]["draft_id"],
+        "content_hash": improver.content_hash(best["draft"]),
+        "versions": [{
+            "revision": n, "content_hash": improver.content_hash(v["draft"]),
+            "draft_id": v["draft"]["draft_id"],
+            "scores": {s: v["reports"][s].score for s in reviewers.SCORERS},
+            "selected": v["draft"]["draft_id"] == best["draft"]["draft_id"],
+        } for n, v in enumerate(versions)],
+        "stopping_reason": run.stopping_reason,
+        "improvement_cycles": run.iterations,
+        "drafts_compared": len(versions),
+        "rubric_version": reports["ats"].rubric_version,
+        "scores": {n: reports[n].score for n in reviewers.SCORERS},
+        "review_status": {n: r.status for n, r in reports.items()},
+        "hr_verdict": reports["hr"].verdict,
+        "strengths": list(dict.fromkeys(s for r in reports.values() for s in r.strengths)),
+        "findings": findings,
+        "history": [{"cycle": h["cycle"], "changes": [a["reason"] for a in h["applied"]],
+                     "rejected": len(h["rejected"])} for h in run.history],
+        "recommendation": (decision or {}).get("action", ""),
+        "note": "Scores are internal estimates, not an employer's ATS result.",
+    }
 
 
 def _node_evaluate_ats(state: ResumeGraphState) -> dict:
-    score_data = calculate_ats_score(state["skill_match"], state["project_ranking"])
-    return {"ats_score": score_data}
+    return {"ats_score": calculate_ats_score(state["skill_match"], state["project_ranking"])}
 
 
 def _build_optimizer_graph():
     builder = StateGraph(ResumeGraphState)
-    builder.add_node("analyze_jd", _node_analyze_jd)
-    builder.add_node("rank_and_match", _node_rank_and_match)
-    builder.add_node("rag_retrieve", _node_rag_retrieve)
-    builder.add_node("generate_content", _node_generate_content)
-    builder.add_node("critic", _node_critic)
-    builder.add_node("finalize", _node_finalize)
-    builder.add_node("evaluate_ats", _node_evaluate_ats)
+    steps = {
+        "analyze_jd": _node_analyze_jd,
+        "rag_retrieve": _node_rag_retrieve,
+        "rank_and_match": _node_rank_and_match,
+        "strategy": _node_strategy,
+        "generate_content": _node_generate_content,
+        "critic": _node_critic,
+        "finalize": _node_finalize,
+        "review": _node_review,
+        "improve": _node_improve,
+        "decide": _node_decide,
+        "evaluate_ats": _node_evaluate_ats,
+    }
+    def tracked(name, node):
+        def step(state):
+            revision = state.get("cycles", 0)
+            progress.emit(name, revision=revision)
+            result = node(state)
+            progress.emit(name, "done", revision=revision)
+            return result
+        return step
+
+    for name, node in steps.items():
+        builder.add_node(name, tracked(name, node))
 
     builder.add_edge(START, "analyze_jd")
-    builder.add_edge("analyze_jd", "rank_and_match")
-    builder.add_edge("rank_and_match", "rag_retrieve")
-    builder.add_edge("rag_retrieve", "generate_content")
+    builder.add_edge("analyze_jd", "rag_retrieve")
+    builder.add_edge("rag_retrieve", "rank_and_match")
+    builder.add_edge("rank_and_match", "strategy")
+    builder.add_edge("strategy", "generate_content")
     builder.add_edge("generate_content", "critic")
     builder.add_conditional_edges(
         "critic", _route_after_critic, ["generate_content", "finalize"]
     )
-    builder.add_edge("finalize", "evaluate_ats")
+    builder.add_edge("finalize", "review")
+    builder.add_conditional_edges("review", _route_after_review, ["improve", "decide"])
+    builder.add_conditional_edges("improve", _route_after_improve, ["review", "decide"])
+    builder.add_edge("decide", "evaluate_ats")
     builder.add_edge("evaluate_ats", END)
-    return builder.compile()
+    # Improvement rounds add graph steps beyond LangGraph's default limit.
+    return builder.compile().with_config({"recursion_limit": 60})
 
 
 _OPTIMIZER_GRAPH = _build_optimizer_graph()
 
 
-def optimize_resume(job_description: str) -> dict:
-    key = (
+def _cache_key(job_description: str, profile_type: str, target_title: str = "",
+               confirmed: tuple = ()) -> tuple:
+    return (
         hashlib.sha256(job_description.strip().encode("utf-8")).hexdigest(),
         _data_stamp(),
         docstore.user_tag(),
-        active_provider(),
+        profile_type,
+        target_title,
+        confirmed,
+        *generation_stamp(),
     )
-    with _cache_lock:
-        if key in _cache:
-            return copy.deepcopy(_cache[key])
 
-    final_state = _OPTIMIZER_GRAPH.invoke(
-        {
+
+def optimize_resume(job_description: str, profile_type: str = "fresher",
+                    target_title: str = "", confirmed: tuple = ()) -> dict:
+    with diagnostics.run():
+        confirmed = tuple(sorted(confirmed or ()))
+        key = _cache_key(job_description, profile_type, target_title or "", confirmed)
+        with _cache_lock:
+            if key in _cache:
+                diagnostics.cache_hit("optimizer")
+                return copy.deepcopy(_cache[key])
+
+        fallbacks_before = diagnostics.fallback_count()
+        final_state = _OPTIMIZER_GRAPH.invoke({
             "job_description": job_description,
+            "profile_type": profile_type,
+            "target_title": target_title or "",
+            "confirmed": list(confirmed),
+            "started": time.monotonic(),
             "revision_count": 0,
-            "accepted": {},
-            "critiques": {},
             "telemetry": {},
+        })
+
+        for name, ms in final_state["telemetry"].items():
+            diagnostics.stage(name.removesuffix("_ms"), ms)
+
+        result = {name: final_state.get(name) for name in (
+            "analysis", "skill_match", "project_ranking", "summary", "projects",
+            "ats_score", "telemetry", "draft", "run", "review")}
+
+        # For the checks on the rendered PDF (never sent to the browser).
+        result["context"] = {
+            name: final_state[name].model_dump()
+            for name in ("job", "report") if name in final_state
         }
-    )
 
-    result = {
-        "analysis": final_state["analysis"],
-        "skill_match": final_state["skill_match"],
-        "project_ranking": final_state["project_ranking"],
-        "summary": final_state["summary"],
-        "projects": final_state["projects"],
-        "ats_score": final_state["ats_score"],
-        "telemetry": final_state["telemetry"],
-    }
+        # A result with fallbacks is not cached: the next try can succeed.
+        if diagnostics.fallback_count() == fallbacks_before:
+            with _cache_lock:
+                if len(_cache) >= CACHE_SIZE:
+                    _cache.pop(next(iter(_cache)))
+                _cache[key] = copy.deepcopy(result)
 
-    with _cache_lock:
-        if len(_cache) >= CACHE_SIZE:
-            _cache.pop(next(iter(_cache)))
-        _cache[key] = copy.deepcopy(result)
-
-    return result
+        return result

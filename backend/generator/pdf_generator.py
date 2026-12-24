@@ -1,90 +1,146 @@
+# backend/generator/pdf_generator.py
+"""Render resume HTML to a one-page A4 PDF.
+
+Content is trimmed in a fixed order of importance before the text is allowed
+to get small, and then scaled up or down to fill the page. Inside a block the
+line with the fewest job keywords goes first, and every removal is recorded.
+"""
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-
+from backend.ai import budget, diagnostics, progress
 from backend.storage.paths import out_dir
 
 PAGE_MARGIN_MM = 9
-USABLE_HEIGHT_PX = int((297 - 2 * PAGE_MARGIN_MM) * 96 / 25.4) - 4
+USABLE_HEIGHT_PX = int((297 - 2 * PAGE_MARGIN_MM) * 96 / 25.4) - 8
 USABLE_WIDTH_PX = int((210 - 2 * PAGE_MARGIN_MM) * 96 / 25.4)
+READABLE_ZOOM = 0.94   # trim content rather than go below this
+MIN_ZOOM = 0.78        # hard floor, used only when nothing is left to trim
+MAX_ZOOM = 1.25
 
-MIN_ZOOM = 0.80
-MAX_ZOOM = 1.32
-ZOOM_STEP = 0.02
-FILL_TARGET = 0.985
-DROP_ORDER = []
+# Template-preserving layout corrections, applied only when a check failed.
+LAYOUT_STYLES = {
+    1: ".section{margin-top:6px!important}li,p,.row,.skill-value{overflow-wrap:anywhere}",
+    2: (".section{margin-top:4px!important}li,p,.row,.skill-value{overflow-wrap:anywhere;"
+        "line-height:1.2!important}ul{margin-top:1px!important;margin-bottom:1px!important}"
+        "li{margin-bottom:0!important}.row,.project-header{flex-wrap:wrap}"),
+}
 
-_H = "() => document.querySelector('.container').scrollHeight"
-_ZOOM = """(z) => {
+_PREPARE = """() => {
+    document.querySelectorAll('[data-extra]').forEach(e => e.hidden = false);
+}"""
+
+_HEIGHT = """(z) => {
     const c = document.querySelector('.container');
     c.style.zoom = z;
-    return c.scrollHeight;
+    return c.getBoundingClientRect().height;
 }"""
-_ZOOM_JS = _ZOOM
-_DROP_JS = "(name) => false"
-_REVEAL = """() => {
-    const li = document.querySelector('[data-extra][hidden]');
-    if (!li) return false;
-    li.hidden = false;
-    return true;
+
+# Removes ONE least important item per call and says what it was.
+_TRIM_ONE = """(terms) => {
+    const c = document.querySelector('.container');
+    const all = s => [...c.querySelectorAll(s)];
+    const hits = e => terms.filter(t => e.textContent.toLowerCase().includes(t)).length;
+    const gone = (node, section, reason, material) => {
+        const text = node.textContent.replace(/\\s+/g, ' ').trim();
+        node.remove();
+        return {section, reason, material, text};
+    };
+    const cut = (selector, keep) => {
+        const blocks = all(selector);
+        for (let i = blocks.length - 1; i >= 0; i--) {
+            const items = [...blocks[i].querySelectorAll('li')];
+            if (items.length > keep) {
+                let worst = items.length - 1;
+                for (let j = items.length - 2; j >= 0; j--)
+                    if (hits(items[j]) < hits(items[worst])) worst = j;
+                return gone(items[worst], selector.slice(1), 'one-page fit', hits(items[worst]) > 0);
+            }
+        }
+        return null;
+    };
+    let r;
+    if ((r = cut('.experience', 4))) return r;
+    const awards = all('.section').find(s => /awards/i.test(s.querySelector('h2').textContent));
+    if (awards) return gone(awards, 'achievements', 'one-page fit', false);
+    if ((r = cut('.project', 2))) return r;
+    if ((r = cut('.experience', 3))) return r;
+    const soft = all('.skill-label').find(e => /soft skills/i.test(e.textContent));
+    if (soft) {
+        soft.nextElementSibling.remove();
+        return gone(soft, 'skills', 'one-page fit', false);
+    }
+    const projects = all('.project');
+    if (projects.length > 2)
+        return gone(projects[projects.length - 1], 'project', 'one-page fit', true);
+    if ((r = cut('.experience', 2))) return r;
+    return cut('.project', 1);
 }"""
-_HIDE_LAST = """() => {
-    const items = [...document.querySelectorAll('[data-extra]:not([hidden])')];
-    if (!items.length) return false;
-    items[items.length - 1].hidden = true;
-    return true;
-}"""
+
 _GAP = """(px) => {
-    document.querySelectorAll('.section').forEach((section, index) => {
-        if (index) section.style.marginTop = px + 'px';
+    document.querySelectorAll('.section').forEach((s, i) => { if (i) s.style.marginTop = px + 'px'; });
+    return document.querySelector('.container').getBoundingClientRect().height;
+}"""
+
+# What is on the fitted page, to compare with the PDF.
+_MEASURE = """() => {
+    const c = document.querySelector('.container');
+    const all = s => [...c.querySelectorAll(s)];
+    const zoom = parseFloat(c.style.zoom) || 1;
+    const clean = e => e.textContent.replace(/\\s+/g, ' ').trim();
+    const right = c.getBoundingClientRect().right;
+    let font = 100;
+    const overflow = [];
+    all('*').forEach(e => {
+        if (![...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) return;
+        const box = e.getBoundingClientRect();
+        if (!box.width) return;
+        font = Math.min(font, parseFloat(getComputedStyle(e).fontSize) * zoom * 0.75);
+        if (box.right > right + 2) overflow.push(clean(e).slice(0, 60));
     });
-    return document.querySelector('.container').scrollHeight;
+    const img = c.querySelector('img');
+    return {
+        blocks: all('h1, .title, li, p, .skill-value').map(clean).filter(Boolean),
+        headings: all('h2').map(clean),
+        links: all('a[href^="http"]').map(a => a.getAttribute('href')),
+        overflow, min_font_pt: Math.round(font * 10) / 10,
+        photo: img ? img.complete && img.naturalWidth > 0 : null,
+    };
 }"""
 
 
-_DROP_LAST_PROJECT = """() => { const p = [...document.querySelectorAll('.project')];
-  if (p.length <= 1) return false; p[p.length-1].remove(); return true; }"""
+def fit_to_one_page(page, terms: tuple = ()) -> dict:
+    limit = USABLE_HEIGHT_PX
+    page.evaluate(_PREPARE)
 
-
-def fit_to_one_page(page) -> dict:
-    limit = USABLE_HEIGHT_PX - 6
-    page.evaluate(_ZOOM, 1.0)
-    height = page.evaluate(_H)
-
-    while height < limit * FILL_TARGET and page.evaluate(_REVEAL):
-        height = page.evaluate(_H)
-        if height > limit:
-            page.evaluate(_HIDE_LAST)
-            height = page.evaluate(_H)
+    removed = []
+    while page.evaluate(_HEIGHT, READABLE_ZOOM) > limit:
+        item = page.evaluate(_TRIM_ONE, list(terms))
+        if not item:
             break
+        removed.append(item)
 
-    lo, hi, best = MIN_ZOOM, MAX_ZOOM, MIN_ZOOM
-    for _ in range(10):
-        mid = round((lo + hi) / 2, 3)
-        if page.evaluate(_ZOOM, mid) <= limit:
-            best, lo = mid, mid
+    lo, hi = MIN_ZOOM, MAX_ZOOM
+    for _ in range(12):
+        mid = (lo + hi) / 2
+        if page.evaluate(_HEIGHT, mid) <= limit:
+            lo = mid
         else:
             hi = mid
-    height = page.evaluate(_ZOOM, best)
+    zoom = round(lo - 0.002, 3)
+    height = page.evaluate(_HEIGHT, zoom)
 
-    sections = page.evaluate(
-        "() => document.querySelectorAll('.section').length"
-    )
-    leftover = limit - height
-    if leftover > 0 and sections > 1:
-        base = 8
-        extra = min(leftover / (sections - 1), 24)
-        height = page.evaluate(_GAP, base + extra)
+    # Short profiles: spread the leftover space between sections.
+    sections = page.evaluate("() => document.querySelectorAll('.section').length")
+    if sections > 1 and limit - height > 20:
+        extra = min((limit - height) / (sections - 1) / zoom, 16)
+        height = page.evaluate(_GAP, 8 + extra)
         if height > limit:
-            height = page.evaluate(_GAP, base)
+            height = page.evaluate(_GAP, 8)
 
-    return {
-        "zoom": best,
-        "height_px": height,
-        "fits": height <= limit,
-        "dropped_sections": [],
-    }
+    return {"zoom": zoom, "height_px": height, "fits": height <= limit,
+            "trimmed": len(removed), "removed": removed}
 
 
 def count_pdf_pages(pdf_file: Path) -> int:
@@ -104,12 +160,16 @@ def _validate_names(html_file: Path, output_name: str) -> Path:
     return html_file
 
 
-def _render_pdf(browser, html_file: Path, pdf_file: Path) -> None:
+def _render_pdf(browser, html_file: Path, pdf_file: Path, terms: tuple = (),
+                layout: int = 0) -> dict:
     page = browser.new_page(
         viewport={"width": USABLE_WIDTH_PX, "height": 1123},
         device_scale_factor=1,
     )
     try:
+        # Rendering is mandatory: it gets the time left, never less than the floor.
+        page.set_default_timeout(int(budget.call_timeout(30.0) * 1000))
+        progress.check()
         page.goto(html_file.as_uri(), wait_until="networkidle")
         page.emulate_media(media="print")
         page.evaluate(
@@ -117,61 +177,62 @@ def _render_pdf(browser, html_file: Path, pdf_file: Path) -> None:
                 if (document.fonts) { await document.fonts.ready; }
                 await Promise.all(Array.from(document.images).map((img) =>
                     img.complete ? Promise.resolve()
-                    : new Promise((resolve) => {
-                        img.addEventListener("load", resolve, { once: true });
-                        img.addEventListener("error", resolve, { once: true });
+                    : new Promise((done) => {
+                        img.addEventListener("load", done, { once: true });
+                        img.addEventListener("error", done, { once: true });
                     })));
             }"""
         )
-        fit = fit_to_one_page(page)
-        zoom = fit["zoom"]
-
-        # Never fail: if the PDF is still 2 pages, remove filler first,
-        # then shrink step by step, then drop the last project.
-        for _ in range(60):
+        if layout in LAYOUT_STYLES:
+            page.add_style_tag(content=LAYOUT_STYLES[layout])
+        fitted = fit_to_one_page(page, terms)
+        zoom, removed = fitted["zoom"], fitted["removed"]
+        while True:
+            progress.check()
             page.pdf(
                 path=str(pdf_file),
                 format="A4",
                 print_background=True,
                 prefer_css_page_size=True,
-                display_header_footer=False,
-                margin={
-                    "top": f"{PAGE_MARGIN_MM}mm",
-                    "bottom": f"{PAGE_MARGIN_MM}mm",
-                    "left": f"{PAGE_MARGIN_MM}mm",
-                    "right": f"{PAGE_MARGIN_MM}mm",
-                },
+                margin={side: f"{PAGE_MARGIN_MM}mm" for side in ("top", "bottom", "left", "right")},
             )
             if count_pdf_pages(pdf_file) == 1:
-                return
-            if page.evaluate(_HIDE_LAST):
-                continue
-            if zoom - 0.03 >= 0.55:
+                break
+            item = page.evaluate(_TRIM_ONE, list(terms))
+            if not item:
                 zoom = round(zoom - 0.03, 3)
-                page.evaluate(_ZOOM, zoom)
-                continue
-            if page.evaluate(_DROP_LAST_PROJECT):
-                continue
-            break
+                if zoom < MIN_ZOOM:
+                    raise ValueError(
+                        "Resume is still more than 1 page. Shorten the experience or project text."
+                    )
+                page.evaluate(_HEIGHT, zoom)
+            else:
+                removed.append(item)
+        diagnostics.pdf(pdf_file.name, len(removed), zoom)
+        measure = page.evaluate(_MEASURE)
+        # Save the fitted page so the on-screen preview matches the PDF.
+        html_file.write_text(page.content(), encoding="utf-8")
+        return {"measure": measure, "removed": removed, "zoom": zoom}
     finally:
         page.close()
 
-    raise ValueError(
-        "Resume is still more than 1 page after auto-fit. "
-        "Shorten the summary, project bullets or experience text."
-    )
 
-
-def generate_pdfs(jobs: list[tuple]) -> list[Path]:
+def generate_pdfs(jobs: list[tuple], terms: tuple = (), reports: list | None = None,
+                  layout: int = 0) -> list[Path]:
+    """reports, when given, receives one fit report per job."""
     checked = [
-        (_validate_names(html_file, output_name), out_dir("pdf") / output_name)
-        for html_file, output_name in jobs
+        (_validate_names(html_file, name), out_dir("pdf") / name)
+        for html_file, name in jobs
     ]
+    terms = tuple(str(t).lower() for t in terms if str(t).strip())
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
+        browser = playwright.chromium.launch(
+            timeout=int(budget.call_timeout(30.0) * 1000))
         try:
             for html_file, pdf_file in checked:
-                _render_pdf(browser, html_file, pdf_file)
+                report = _render_pdf(browser, html_file, pdf_file, terms, layout)
+                if reports is not None:
+                    reports.append(report)
         finally:
             browser.close()
     return [pdf_file for _, pdf_file in checked]

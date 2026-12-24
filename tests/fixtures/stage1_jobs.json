@@ -1,0 +1,5 @@
+{
+  "ai_engineer": "AI Engineer intern. Required: Python, LangGraph, RAG, Scikit-learn. Preferred: Docker. Build retrieval and evaluation pipelines.",
+  "cybersecurity": "Cybersecurity Analyst intern. Required: Nmap, Wireshark, Linux, SIEM. Preferred: Python. Triage alerts and assess vulnerabilities.",
+  "backend": "Backend Developer intern. Required: Python, FastAPI, PostgreSQL, REST API. Preferred: Docker. Design and test web services."
+}

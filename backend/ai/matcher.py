@@ -1,7 +1,12 @@
+# backend/ai/matcher.py
 import json
 from pathlib import Path
 
-from backend.ai.analyzer import analyze
+from backend.ai import diagnostics
+from backend.ai.contracts import Match, MatchReport, check_references
+from backend.ai.json_contract import ContractError
+from backend.ai.llm import generate_json
+from backend.ai.keyword_guard import has_word
 from backend.storage import docstore
 
 
@@ -431,40 +436,7 @@ def match_skills(job_requirements: dict) -> dict:
         )
     )
 
-    response = analyze(prompt, json_mode=True, max_output_tokens=1500)
-
-    response = response.replace(
-        "```json",
-        ""
-    )
-
-    response = response.replace(
-        "```",
-        ""
-    )
-
-    response = response.strip()
-
-    start = response.find("{")
-    end = response.rfind("}")
-
-    if start == -1 or end == -1:
-
-        raise ValueError(
-            "Gemini did not return valid JSON."
-        )
-
-    try:
-
-        result = json.loads(
-            response[start:end + 1]
-        )
-
-    except json.JSONDecodeError as e:
-
-        raise ValueError(
-            f"Invalid skill match JSON: {str(e)}"
-        )
+    result = generate_json("skill_match", prompt, max_output_tokens=1500)
 
     result.setdefault(
         "matching_skills",
@@ -506,3 +478,166 @@ def match_skills(job_requirements: dict) -> dict:
         result["match_percentage"] = 0
 
     return result
+
+
+# --------------------------------------------------
+# Stage 2: evidence-linked matching
+# --------------------------------------------------
+
+PRIORITY_WEIGHT = {"mandatory": 3.0, "preferred": 2.0, "inferred": 1.0}
+MATCH_STRENGTH = {"direct": 1.0, "transferable": 0.5, "partial": 0.35, "unknown": 0.0}
+
+
+def names_of(requirement) -> list[str]:
+    return [name for name in [requirement.term, *requirement.aliases] if name]
+
+
+def mentions(record, names: list[str]) -> bool:
+    text = " ".join([record.text, *record.technologies])
+    return any(has_word(text, name) for name in names)
+
+
+def semantic_match(job, snapshot, hints: dict):
+    """Match requirements to evidence IDs and return a validated report."""
+    requirements = {requirement.id: requirement for requirement in job.requirements}
+    records = {evidence.id: evidence for evidence in snapshot.contract.evidence}
+
+    def check(answer):
+        problems = []
+        for match in answer["matches"]:
+            if match["requirement_id"] not in requirements:
+                problems.append("matches: unknown_requirement_id")
+            if any(evidence_id not in records for evidence_id in match["evidence_ids"]):
+                problems.append("matches: unknown_evidence_id")
+            if match["match_type"] != "unknown" and not match["evidence_ids"]:
+                problems.append("matches: match_without_evidence")
+        if problems:
+            raise ContractError(
+                "Matching used unknown or missing IDs.", sorted(set(problems))
+            )
+
+    if requirements and records:
+        data = {
+            "requirements": [requirement.model_dump() for requirement in job.requirements],
+            "evidence": [
+                {"id": item.id, "type": item.source_type, "text": item.text}
+                for item in records.values()
+            ],
+            "retrieval_hints": hints,
+            "profile_type": snapshot.contract.profile_type,
+        }
+        import os
+        from backend.ai import progress
+        from backend.qito.semantic_context import complete_direct, shortlist
+
+        reduced = shortlist(data) if os.getenv("QITO_SEMANTIC_FILTER", "0") == "1" else None
+        answer = None
+        if reduced is not None:
+            progress.metric({"kind": "semantic_pass", "provider": "qito", "task": "evidence_matching"})
+            try:
+                trial = generate_json(
+                    "evidence_matching", data=reduced, max_output_tokens=4000, check=check
+                )
+                if complete_direct(trial, reduced) and all(
+                    mentions(records[evidence_id], names_of(requirements[row["requirement_id"]]))
+                    for row in trial["matches"]
+                    for evidence_id in row["evidence_ids"]
+                ):
+                    answer = trial
+            except ContractError:
+                pass
+            if answer is None:
+                progress.metric({"kind": "semantic_fallback", "provider": "qito", "task": "evidence_matching"})
+        if answer is None:
+            answer = generate_json(
+                "evidence_matching", data=data, max_output_tokens=4000, check=check
+            )
+    else:
+        answer = {"matches": []}
+
+    found = {}
+    for item in answer["matches"]:
+        requirement = requirements[item["requirement_id"]]
+        kind = item["match_type"]
+        evidence_ids = list(dict.fromkeys(item["evidence_ids"]))
+        if (
+            kind == "direct"
+            and requirement.type == "skill"
+            and requirement.term
+            and not any(
+                mentions(records[evidence_id], names_of(requirement))
+                for evidence_id in evidence_ids
+            )
+        ):
+            kind = "transferable"
+            diagnostics.validation_failure("matching", ["direct_downgraded"])
+        found[requirement.id] = Match(
+            requirement_id=requirement.id,
+            evidence_ids=evidence_ids if kind != "unknown" else [],
+            match_type=kind,
+            rationale=item["rationale"],
+        )
+
+    matches = [
+        found.get(requirement.id)
+        or Match(
+            requirement_id=requirement.id,
+            evidence_ids=[],
+            match_type="unknown",
+            rationale="No evidence found.",
+        )
+        for requirement in job.requirements
+    ]
+    gaps = [
+        requirements[match.requirement_id].text
+        for match in matches
+        if match.match_type == "unknown"
+    ]
+    report = MatchReport(
+        run_id=diagnostics.run_id(),
+        provenance="evidence_matching",
+        status="optimized",
+        matches=matches,
+        gaps=gaps,
+    )
+    check_references(report, set(requirements), set(records))
+    return report, answer
+
+
+def legacy_skill_match(job, report, snapshot, recommendations: list[str]) -> dict:
+    """Adapt evidence-backed matches for existing API and scoring consumers."""
+    by_id = {match.requirement_id: match for match in report.matches}
+    pool = {
+        name.casefold(): (category, name)
+        for category, names in snapshot.skill_pool.items()
+        for name in names
+    }
+    matching, fundamentals, missing, used = [], [], [], []
+    got = total = 0.0
+
+    for requirement in job.requirements:
+        match = by_id[requirement.id]
+        weight = PRIORITY_WEIGHT[requirement.priority]
+        total += weight
+        got += weight * MATCH_STRENGTH[match.match_type]
+        label = requirement.term or requirement.text
+        if match.match_type == "direct":
+            is_fundamental = pool.get(label.casefold(), ("", ""))[0] == "cs_fundamentals"
+            (fundamentals if is_fundamental else matching).append(label)
+        elif requirement.priority != "inferred" and requirement.type == "skill":
+            missing.append(label)
+        for evidence in snapshot.contract.evidence:
+            if evidence.id in match.evidence_ids:
+                used += [
+                    technology for technology in evidence.technologies
+                    if technology.casefold() in pool
+                ]
+
+    return {
+        "matching_skills": list(dict.fromkeys(matching)),
+        "matching_cs_fundamentals": list(dict.fromkeys(fundamentals)),
+        "missing_skills": list(dict.fromkeys(missing)),
+        "additional_resume_skills": list(dict.fromkeys(used))[:10],
+        "match_percentage": round(100 * got / total) if total else 0,
+        "recommendations": recommendations,
+    }

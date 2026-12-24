@@ -10,6 +10,7 @@ from the .env file in the project root:
     META_JSON_MODE=0                          (optional: 1 = send response_format json)
 """
 
+import base64
 import logging
 import os
 import time
@@ -23,17 +24,29 @@ log = logging.getLogger("resumeai.meta")
 ROOT_DIR = Path(__file__).resolve().parents[2]       # same rule as analyzer.py
 load_dotenv(ROOT_DIR / ".env")
 
+from backend.ai import budget, diagnostics, progress  # noqa: E402
+from backend.qito import capabilities, transport  # noqa: E402
+from backend.qito.errors import ProviderError, TruncationError, classify  # noqa: E402
+from backend.qito.timing import measure  # noqa: E402
 from backend.security.config import is_production  # noqa: E402
 from backend.security.request_keys import key_for  # noqa: E402
 
 DEFAULT_BASE = "https://api.meta.ai/v1"
 TIMEOUT_SECONDS = 60.0
 MAX_TEMPORARY_RETRIES = 2
-MAX_TOKEN_GROWTHS = 2          # if the answer is cut off, ask again with more room
+MAX_TOKEN_GROWTHS = 5          # if the answer is cut off, ask again with more room
 TOKEN_GROWTH = 3
-TOKEN_CAP = 8000
+TRUNCATED = ("length", "max_tokens", "max_output_tokens")
+TOKEN_CAP = None  # optional explicit provider ceiling; unknown by default
 
 _transport = None        # tests can put a fake transport here
+
+
+def _timeout() -> float:
+    try:
+        return max(5.0, float(os.getenv("LLM_TIMEOUT_SECONDS", str(TIMEOUT_SECONDS))))
+    except ValueError:
+        return TIMEOUT_SECONDS
 
 
 def meta_settings() -> dict:
@@ -60,10 +73,16 @@ def meta_available() -> bool:
 
 
 def _build_payload(s: dict, prompt: str, max_output_tokens: int,
-                   json_mode: bool, simple: bool, token_key: str) -> dict:
+                   json_mode: bool, simple: bool, token_key: str,
+                   image: bytes | None = None) -> dict:
+    content = prompt
+    if image:
+        url = "data:image/png;base64," + base64.b64encode(image).decode("ascii")
+        content = [{"type": "text", "text": prompt},
+                   {"type": "image_url", "image_url": {"url": url}}]
     payload = {
         "model": s["model"],
-        "messages": [{"role": "user", "content": prompt}],
+        "messages": [{"role": "user", "content": content}],
         "temperature": 0.3,
         token_key: max_output_tokens,
     }
@@ -80,7 +99,7 @@ def _extract_text(data: dict) -> str:
     try:
         content = data["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError) as e:
-        raise RuntimeError(f"Meta API returned an unexpected answer: {str(data)[:300]}") from e
+        raise ProviderError("Meta API returned an unexpected answer", "invalid_response") from e
 
     if isinstance(content, list):          # list of parts -> join the text parts
         content = "".join(
@@ -89,7 +108,8 @@ def _extract_text(data: dict) -> str:
     return str(content or "").strip()
 
 
-def meta_generate(prompt: str, max_output_tokens: int = 1200, json_mode: bool = False) -> str:
+def meta_generate(prompt: str, max_output_tokens: int = 1200, json_mode: bool = False,
+                  image: bytes | None = None) -> str:
     s = meta_settings()
 
     if not s["api_key"]:
@@ -103,68 +123,113 @@ def meta_generate(prompt: str, max_output_tokens: int = 1200, json_mode: bool = 
         "Content-Type": "application/json",
     }
 
-    simple = False                 # step 1: drop optional extras on a 400
-    token_key = "max_tokens"       # step 2: try max_completion_tokens on a 400
+    capability_key = ("meta", s["base"], s["model"])
+    known = capabilities.learned(capability_key)
+    simple = known.get("simple", False)
+    token_key = known.get("token_key", "max_tokens")
+    adjusted = False
     temporary = 0
     growths = 0
     started = time.perf_counter()
 
-    with httpx.Client(timeout=TIMEOUT_SECONDS, transport=_transport) as client:
+    with transport.client(_transport, _timeout()) as client:
         while True:
-            payload = _build_payload(s, prompt, max_output_tokens, json_mode, simple, token_key)
+            progress.check()
+            payload = _build_payload(s, prompt, max_output_tokens, json_mode, simple, token_key,
+                                     image)
 
             try:
-                response = client.post(url, headers=headers, json=payload)
+                from backend.qito.live_trace import dispatch
+                dispatch()
+                with measure("provider_dispatch"):
+                    response = client.post(url, headers=headers, json=payload,
+                                           timeout=budget.call_timeout(_timeout()))
             except httpx.HTTPError as e:
-                if temporary < MAX_TEMPORARY_RETRIES:
+                if temporary < MAX_TEMPORARY_RETRIES and budget.remaining_seconds() > 0:
                     temporary += 1
-                    time.sleep(temporary)
+                    budget.reserve(diagnostics.current_task())
+                    budget.retry_sleep(temporary)
                     continue
-                raise RuntimeError(f"Meta API connection error: {e}") from e
+                raise ProviderError(f"Meta API connection error: {type(e).__name__}",
+                                    "transient") from e
 
             code = response.status_code
 
             if code == 200:
-                data = response.json()
-                text = _extract_text(data)
+                with measure("response_parsing"):
+                    try:
+                        data = response.json()
+                    except ValueError as e:
+                        raise ProviderError("Meta API returned invalid JSON",
+                                            "invalid_json", code) from e
+                    text = _extract_text(data)
                 finish = (data.get("choices") or [{}])[0].get("finish_reason")
                 usage = data.get("usage") or {}
+                diagnostics.usage(
+                    "meta", usage.get("prompt_tokens"), usage.get("completion_tokens"),
+                    total=usage.get("total_tokens"),
+                    reasoning=(usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
+                    model=data.get("model"),
+                )
+                if adjusted:
+                    capabilities.remember(capability_key, simple=simple, token_key=token_key)
 
                 # Cut off because the token limit was reached (the model's own
                 # "thinking" also uses these tokens). Ask again with more room.
-                if finish in ("length", "max_tokens") and growths < MAX_TOKEN_GROWTHS:
+                truncated = finish in TRUNCATED
+                larger = capabilities.clamp(max_output_tokens * TOKEN_GROWTH, TOKEN_CAP)
+                if truncated and growths < MAX_TOKEN_GROWTHS and larger > max_output_tokens:
                     growths += 1
-                    max_output_tokens = min(max_output_tokens * TOKEN_GROWTH, TOKEN_CAP)
-                    log.warning("meta answer cut off (%s), retrying with max tokens=%d usage=%s",
-                                finish, max_output_tokens, usage)
+                    budget.reserve(diagnostics.current_task())
+                    max_output_tokens = larger
+                    log.warning("meta answer cut off (%s), retrying with max tokens=%d",
+                                finish, max_output_tokens)
                     continue
 
-                log.info("meta ok %.1fs model=%s finish=%s usage=%s prompt_chars=%d",
-                         time.perf_counter() - started, s["model"], finish, usage, len(prompt))
+                log.info("meta ok %.1fs model=%s finish=%s prompt_chars=%d",
+                         time.perf_counter() - started, data.get("model") or s["model"], finish,
+                         len(prompt))
+                if truncated:
+                    raise TruncationError("Meta returned empty or truncated output")
+                if not text:
+                    raise ProviderError("Meta returned empty or truncated output",
+                                        "invalid_response", code)
                 return text
 
             body = response.text[:400]
+            failure = classify(code, response.text, response.headers, max_wait=_timeout())
 
-            if code in (401, 403):
-                raise RuntimeError(f"Meta API key rejected ({code}). Check META_API_KEY. {body}")
+            if failure.kind == "authentication":
+                raise ProviderError(f"Meta API key rejected ({code}). Check META_API_KEY.",
+                                    failure.kind, code)
 
             if code == 404:
-                raise RuntimeError(f"Meta API 404. Check META_MODEL and META_API_BASE. {body}")
+                raise ProviderError(f"Meta API 404. Check META_MODEL.", failure.kind, code)
 
             if code == 400:
+                if growths:
+                    raise TruncationError(
+                        "Meta output was truncated and a larger allowance was refused"
+                    )
                 if not simple:
-                    simple = True
-                    log.warning("meta 400, retrying without optional settings: %s", body[:150])
+                    budget.reserve(diagnostics.current_task())
+                    simple = adjusted = True
+                    log.warning("meta 400, retrying without optional settings")
                     continue
                 if token_key == "max_tokens":
+                    budget.reserve(diagnostics.current_task())
                     token_key = "max_completion_tokens"
-                    log.warning("meta 400, retrying with max_completion_tokens: %s", body[:150])
+                    adjusted = True
+                    log.warning("meta 400, retrying with max_completion_tokens")
                     continue
-                raise RuntimeError(f"Meta API Error 400: {body}")
+                raise ProviderError("Meta API Error 400", failure.kind, code)
 
-            if code in (429, 500, 502, 503, 504) and temporary < MAX_TEMPORARY_RETRIES:
+            if (failure.retryable and temporary < MAX_TEMPORARY_RETRIES
+                    and budget.remaining_seconds() > 0):
                 temporary += 1
-                time.sleep(temporary)           # 1 s, then 2 s
+                budget.reserve(diagnostics.current_task())
+                budget.retry_sleep(failure.retry_after if failure.retry_after is not None
+                                   else temporary)
                 continue
 
-            raise RuntimeError(f"Meta API Error {code}: {body}")
+            raise ProviderError(f"Meta API Error {code}: {body}", failure.kind, code)

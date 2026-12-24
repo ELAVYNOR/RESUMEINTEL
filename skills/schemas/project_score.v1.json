@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "project_score.v1",
+  "type": "object",
+  "properties": {
+    "score": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "string",
+          "pattern": "^\\s*\\d+(\\.\\d+)?\\s*%?\\s*$"
+        }
+      ]
+    },
+    "reason": {
+      "type": "string"
+    },
+    "matched_skills": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "matched_keywords": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "score"
+  ]
+}
