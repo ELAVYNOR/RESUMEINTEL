@@ -14,6 +14,7 @@ RUN pip install -r requirements.txt \
 
 COPY backend ./backend
 COPY templates ./templates
+COPY skills ./skills
 COPY docker-entrypoint.sh /docker-entrypoint.sh
 RUN chmod +x /docker-entrypoint.sh && mkdir -p generated data assets
 

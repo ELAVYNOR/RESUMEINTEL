@@ -1,0 +1,17 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "analysis_input.v1",
+ "type": "object",
+ "properties": {
+  "job_description": {
+   "type": "string"
+  },
+  "profile_type": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "job_description",
+  "profile_type"
+ ]
+}

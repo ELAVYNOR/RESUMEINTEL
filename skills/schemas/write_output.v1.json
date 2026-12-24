@@ -1,0 +1,141 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "write_output.v1",
+ "type": "object",
+ "properties": {
+  "headline": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string"
+    },
+    "evidence_ids": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "text",
+    "evidence_ids"
+   ]
+  },
+  "summary": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string"
+    },
+    "evidence_ids": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   },
+   "required": [
+    "text",
+    "evidence_ids"
+   ]
+  },
+  "projects": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "bullets": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "text": {
+         "type": "string"
+        },
+        "evidence_ids": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        }
+       },
+       "required": [
+        "text",
+        "evidence_ids"
+       ]
+      }
+     }
+    },
+    "required": [
+     "id",
+     "bullets"
+    ]
+   }
+  },
+  "experience": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "bullets": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "text": {
+         "type": "string"
+        },
+        "evidence_ids": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        }
+       },
+       "required": [
+        "text",
+        "evidence_ids"
+       ]
+      }
+     }
+    },
+    "required": [
+     "id",
+     "bullets"
+    ]
+   }
+  },
+  "achievements": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "description": {
+      "type": "string"
+     },
+     "evidence_ids": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    },
+    "required": [
+     "id",
+     "description",
+     "evidence_ids"
+    ]
+   }
+  }
+ },
+ "required": []
+}

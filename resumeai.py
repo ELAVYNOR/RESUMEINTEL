@@ -21,6 +21,7 @@ import sys
 import threading
 import time
 import webbrowser
+import urllib.request
 from pathlib import Path
 
 IS_WINDOWS = os.name == "nt"
@@ -94,9 +95,9 @@ def seed_data() -> None:
 
 
 def backend_deps_ok() -> bool:
-    probe = "import uvicorn, fastapi"
+    probe = "import uvicorn, fastapi, chromadb, pypdfium2; from google import genai; import backend.main"
     return subprocess.run([sys.executable, "-c", probe],
-                          capture_output=True).returncode == 0
+                          cwd=ROOT).returncode == 0
 
 
 def spawn(cmd, cwd, env=None) -> subprocess.Popen:
@@ -207,9 +208,24 @@ def cmd_start(args) -> None:
             kill_tree(p.pid)
         STATE_FILE.unlink(missing_ok=True)
 
-    if not (wait_for_port(args.backend_port, 60) and wait_for_port(args.port, 60)):
+    try:
+        deadline = time.monotonic() + 60
+        ready = False
+        while time.monotonic() < deadline and all(p.poll() is None for p in procs.values()):
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{args.backend_port}/", timeout=1) as response:
+                    ready = json.load(response).get("status") == "running"
+                if ready and not port_free(args.port):
+                    break
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.4)
+        else:
+            stop_all()
+            fail("Servers did not start in time. Check the log lines above.")
+    except KeyboardInterrupt:
         stop_all()
-        fail("Servers did not start in time. Check the log lines above.")
+        return
     say(f"Ready: {url}   (backend on port {args.backend_port})")
     if not args.no_browser:
         webbrowser.open(url)

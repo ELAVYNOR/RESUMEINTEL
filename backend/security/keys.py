@@ -16,15 +16,15 @@ from backend.security.config import is_production
 
 router = APIRouter(prefix="/keys", tags=["Keys"])
 
-Provider = Literal["gemini", "meta"]
-DEFAULT_MODELS = {"gemini": "gemini-2.5-flash", "meta": ""}
+Provider = Literal["gemini", "meta", "openrouter"]
+DEFAULT_MODELS = {"gemini": "gemini-2.5-flash", "meta": "", "openrouter": ""}
 KEY_PATTERN = re.compile(r"^[A-Za-z0-9._\-]{20,512}$")
-MODEL_PATTERN = re.compile(r"^[A-Za-z0-9._:/\-]{1,80}$")
+MODEL_PATTERN = re.compile(r"^[A-Za-z0-9._:/\-]{1,200}$")
 
 
 class KeyIn(BaseModel):
     api_key: str = Field(..., min_length=20, max_length=512)
-    model: str | None = Field(None, max_length=80)
+    model: str | None = Field(None, max_length=200)
 
 
 def _user_id(request: Request) -> str:
@@ -50,6 +50,7 @@ def get_keys(request: Request, response: Response):
             "mode": "local",
             "providers": {
                 "gemini": {"saved": bool(os.getenv("GOOGLE_API_KEY")), "hint": ".env", "model": os.getenv("GOOGLE_MODEL")},
+                "openrouter": {"saved": bool(os.getenv("OPENROUTER_API_KEY")), "hint": ".env", "model": os.getenv("OPENROUTER_MODEL")},
                 "meta": {"saved": bool(os.getenv("META_API_KEY")), "hint": ".env", "model": os.getenv("META_MODEL")},
             },
         }
@@ -57,7 +58,7 @@ def get_keys(request: Request, response: Response):
     stored = keystore.load(_user_id(request))
     return {
         "mode": "production",
-        "providers": {name: _status(stored.get(name)) for name in ("gemini", "meta")},
+        "providers": {name: _status(stored.get(name)) for name in ("gemini", "meta", "openrouter")},
     }
 
 

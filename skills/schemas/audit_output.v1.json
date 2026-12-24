@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "audit_output.v1",
+  "type": "object",
+  "properties": {
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "item_id": {
+            "type": "string"
+          },
+          "verdict": {
+            "enum": [
+              "supported",
+              "paraphrase",
+              "unsupported",
+              "contradicted",
+              "uncertain"
+            ]
+          },
+          "evidence_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "rationale": {
+            "type": "string"
+          },
+          "correction": {
+            "type": ["string", "null"]
+          }
+        },
+        "required": [
+          "item_id",
+          "verdict",
+          "rationale"
+        ]
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "severity": {
+            "enum": [
+              "blocker",
+              "major",
+              "minor"
+            ]
+          },
+          "category": {
+            "enum": [
+              "factual",
+              "presentation",
+              "candidate_gap"
+            ]
+          },
+          "item_id": {
+            "type": "string"
+          },
+          "rationale": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "evidence_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "severity",
+          "category",
+          "item_id",
+          "rationale",
+          "action"
+        ]
+      }
+    }
+  },
+  "required": [
+    "claims",
+    "findings"
+  ]
+}

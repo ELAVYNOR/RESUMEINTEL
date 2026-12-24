@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "skill_match.v1",
+  "type": "object",
+  "properties": {
+    "matching_skills": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "matching_cs_fundamentals": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "missing_skills": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "additional_resume_skills": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "match_percentage": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "string",
+          "pattern": "^\\s*\\d+(\\.\\d+)?\\s*%?\\s*$"
+        }
+      ]
+    },
+    "recommendations": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "matching_skills",
+    "missing_skills",
+    "match_percentage"
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "job_analysis.v1",
+  "type": "object",
+  "properties": {
+    "role": {
+      "type": "string"
+    },
+    "experience": {
+      "type": "string"
+    },
+    "skills": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "inferred_skills": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "needed_categories": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "languages",
+          "ai_ml",
+          "security",
+          "databases",
+          "tools",
+          "cloud",
+          "cs_fundamentals",
+          "soft_skills"
+        ]
+      }
+    },
+    "keywords": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "responsibilities": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "role",
+    "experience",
+    "skills",
+    "inferred_skills",
+    "needed_categories",
+    "keywords",
+    "responsibilities"
+  ]
+}

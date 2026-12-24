@@ -1,12 +1,14 @@
+# backend/resume/recruiter_check.py
 """HR-style final check of the finished resume. It only warns."""
 
 import re
 
-from backend.ai.keyword_guard import BANNED_WORDS, has_word, job_terms
+from backend.ai.keyword_guard import (
+    BANNED_WORDS, generic_phrases, has_word, job_terms, similar, stuffed_terms)
 
 
 MAX_SUMMARY_WORDS = 55
-MAX_SKILLS = 24
+MAX_SKILLS = 28
 MAX_BULLET_WORDS = 30
 MIN_KEYWORD_COVERAGE = 0.6
 
@@ -19,6 +21,7 @@ def _resume_text(resume) -> str:
     parts = [str((resume.summary or {}).get("content", ""))]
     labels = {
         "languages": "programming languages", "databases": "databases",
+        "security": "security",
         "cs_fundamentals": "computer science fundamentals", "tools": "tools",
         "cloud": "cloud", "ai_ml": "machine learning ai",
         "soft_skills": "soft skills",
@@ -129,3 +132,27 @@ def recruiter_check(
 
     passed = sum(1 for check in checks if check["ok"])
     return {"passed": passed, "total": len(checks), "checks": checks}
+
+
+def presentation_findings(items: list, analysis: dict) -> list:
+    """Deterministic wording checks on a draft: generic, repeated or stuffed text."""
+    def finding(item_id, rationale, action, severity="major"):
+        return {"severity": severity, "category": "presentation", "item_id": item_id,
+                "rationale": rationale, "action": action, "evidence_ids": []}
+
+    found = []
+    # The headline names the role, so the summary naturally repeats it.
+    prose = [i for i in items if i["section"] not in ("skills", "headline")]
+    for index, item in enumerate(prose):
+        phrases = generic_phrases(item["text"])
+        if phrases:
+            found.append(finding(item["item_id"], f"Generic wording: {phrases}",
+                                 "Name the actual work instead."))
+        if any(similar(item["text"], other["text"]) for other in prose[:index]):
+            found.append(finding(item["item_id"], "Repeats another line of the resume.",
+                                 "Use a different fact or remove it."))
+    stuffed = stuffed_terms(" ".join(i["text"] for i in items),
+                            job_terms(analysis, ("skills", "inferred_skills")))
+    if stuffed:
+        found.append(finding("summary", f"Repeated too often: {stuffed}", "Say it once or twice."))
+    return found

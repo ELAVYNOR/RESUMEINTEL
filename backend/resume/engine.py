@@ -1,14 +1,22 @@
+# backend/resume/engine.py
+import uuid
+
+from backend.ai import diagnostics
+from backend.ai.keyword_guard import has_word, job_terms
 from backend.ai.resume_optimizer import optimize_resume
 from backend.data.personal_loader import load_personal_data
 from backend.resume.builder import build_resume
-from backend.resume.skill_selector import select_skills
+from backend.resume.skill_selector import add_confirmed, select_skills
 from backend.resume.recruiter_check import recruiter_check
+from backend.resume.tailor import _JOB_NOUNS, _SENIORITY, headline_problem
 from backend.resume.validator import validate_resume
+from backend.ai.snapshot import build_snapshot
 
 
 SKILL_CATEGORIES = (
     "languages",
     "ai_ml",
+    "security",
     "databases",
     "cs_fundamentals",
     "tools",
@@ -383,10 +391,42 @@ def build_skill_gap_recommendations(
     return recommendations
 
 
+def check_title(title: str, source: str, snapshot, analysis: dict) -> dict:
+    """Revalidate the title that will really be printed. Nothing is overwritten here.
+
+    status: ok | target_role (a role being applied for, not a held position) | unsupported.
+    """
+    title = " ".join(str(title or "").split())
+    result = {"title": title, "source": source, "status": "ok", "reason": "", "alternative": ""}
+    if not title:
+        return result
+    problem = headline_problem(title, snapshot, analysis)
+    if not problem:
+        return result
+    evidence = " ".join(e.text + " " + " ".join(e.technologies)
+                        for e in snapshot.contract.evidence)
+    unsupported = [t for t in job_terms(analysis, ("skills", "inferred_skills"))
+                   if has_word(title.casefold(), t) and not has_word(evidence, t)]
+    if problem.startswith("headline names a position"):
+        if not unsupported:
+            result.update(status="target_role",
+                          reason="Shown as the role applied for, not as a position held.")
+            return result
+        problem = f"title names unsupported skills: {unsupported}"
+    nouns = [n for n in _JOB_NOUNS if has_word(title.casefold(), n)]
+    drop = {w.casefold() for w in _SENIORITY} | {t.casefold() for t in unsupported}
+    words = [w for w in title.split() if w.casefold() not in drop]
+    alternative = " ".join(words) if nouns and words else ""
+    result.update(status="unsupported", reason=problem.replace("headline", "title"),
+                  alternative=f"Aspiring {alternative}" if alternative else "")
+    return result
+
+
 def generate_resume(
     job_description: str,
     confirmed_skills: list[str] | None = None,
     target_title: str | None = None,
+    profile_type: str = "fresher",
 ):
     """Generate a tailored resume and report any skill gaps.
 
@@ -395,7 +435,12 @@ def generate_resume(
     """
 
     personal = load_personal_data()
-    ai_result = optimize_resume(job_description)
+    ai_result = optimize_resume(
+        job_description,
+        profile_type,
+        target_title or "",
+        tuple(skill for skill in confirmed_skills or [] if isinstance(skill, str)),
+    )
 
     skill_match = ai_result["skill_match"]
     confirmed_skills = confirmed_skills or []
@@ -428,19 +473,9 @@ def generate_resume(
     # Deduplicate confirmations without changing their displayed spelling.
     confirmed_skills = unique_skills(confirmed_skills)
 
-    resume_skills = build_resume_skills(
-        personal_skills=personal.get("skills", {}),
-        projects=ai_result.get("projects", []),
-        matching_skills=skill_match.get("matching_skills", []),
-        additional_resume_skills=skill_match.get(
-            "additional_resume_skills", []
-        ),
-        matching_cs_fundamentals=skill_match.get(
-            "matching_cs_fundamentals", []
-        ),
-        confirmed_skills=confirmed_skills,
-        job_requirements=ai_result.get("analysis", {}),
-    )
+    # The reviewed draft is the source of truth; only confirmed skills are added.
+    draft = ai_result["draft"]
+    resume_skills = add_confirmed(draft["skills"], confirmed_skills)
 
     skill_gap_recommendations = build_skill_gap_recommendations(
         missing_skills=missing_list,
@@ -448,29 +483,53 @@ def generate_resume(
         projects=ai_result.get("projects", []),
     )
 
-    saved_summary = ""
-    summary_doc = personal.get("summary", {})
-    if isinstance(summary_doc, dict):
-        saved_summary = str(summary_doc.get("summary") or "").strip()
-    elif isinstance(summary_doc, str):
-        saved_summary = summary_doc.strip()
-    summary_for_resume = saved_summary or ai_result["summary"]
-
     resume = build_resume(
         personal=personal,
-        summary=summary_for_resume,
+        summary=ai_result["summary"],
         skills=resume_skills,
         projects=ai_result.get("projects", []),
+        draft=draft,
     )
 
-    # Keep the user's own professional title. Only an explicit target title
-    # overrides it; never inject a hardcoded degree or field.
+    role_text = target_title or str((ai_result.get("analysis") or {}).get("role") or "")
+    if any(word in role_text.casefold() for word in ("security", "cyber", "soc analyst")):
+        resume.summary["focus"] = "security"
+
+    # A requested title is the user's choice. Otherwise their own title stays,
+    # unless it is empty or a student title that the checked headline improves.
+    saved_title = str(resume.header.get("professional_title") or "").strip()
     if target_title:
+        held = " ".join(
+            str(item.get("position") or "")
+            for item in personal.get("experience", [])
+            if isinstance(item, dict)
+        )
+        for word in _SENIORITY:
+            if has_word(target_title, word) and not has_word(f"{held} {saved_title}", word):
+                raise ValueError(f"The title claims a level you have not held: {word}.")
+        diagnostics.override("professional_title", "target title requested")
         resume.header["professional_title"] = target_title
-    elif not str(resume.header.get("professional_title") or "").strip():
-        role = str((ai_result.get("analysis") or {}).get("role") or "").strip()
-        if role and len(role) <= 42:
-            resume.header["professional_title"] = role
+    else:
+        # The draft already holds the reviewed title (yours, or a truthful new one).
+        if draft["headline"] == saved_title and saved_title:
+            diagnostics.override("professional_title", "your saved title is kept")
+        resume.header["professional_title"] = draft["headline"] or saved_title
+
+    snapshot = build_snapshot(profile_type)
+    title_source = ("explicit" if target_title else
+                    "saved" if resume.header["professional_title"] == saved_title else "draft")
+    title_check = check_title(resume.header["professional_title"], title_source, snapshot,
+                              ai_result["analysis"])
+    if title_check["status"] == "unsupported" and title_source == "draft" and saved_title:
+        resume.header["professional_title"] = saved_title
+        title_check = check_title(saved_title, "saved", snapshot, ai_result["analysis"])
+
+    # Title and confirmed skills belong to the same content version that is reviewed.
+    printed = {"headline": str(resume.header["professional_title"] or ""),
+               "skills": resume.skills}
+    if any(draft.get(key) != value for key, value in printed.items()):
+        draft = {**draft, **printed, "parent_id": draft["draft_id"],
+                 "draft_id": uuid.uuid4().hex}
 
     validation = validate_resume(
         resume,
@@ -478,13 +537,9 @@ def generate_resume(
     )
 
     if not validation["experience_unchanged"]:
-        raise ValueError("Experience section was modified. Resume stopped.")
+        raise ValueError("Experience facts were changed. Resume stopped.")
 
-    recruiter = recruiter_check(
-        resume,
-        ai_result["analysis"],
-        personal.get("experience", []),
-    )
+    recruiter = recruiter_check(resume, ai_result["analysis"])
 
     return {
         "resume": resume,
@@ -495,4 +550,20 @@ def generate_resume(
         "skill_match": skill_match,
         "project_ranking": ai_result["project_ranking"],
         "skill_gap_recommendations": skill_gap_recommendations,
+        "review": ai_result.get("review"),
+        "title_check": title_check,
+        "context": {
+            **ai_result["context"],
+            "draft": draft,
+            "analysis": ai_result["analysis"],
+            "profile_type": profile_type,
+            "confirmed": confirmed_skills,
+            "target_title": target_title or "",
+            "title_check": title_check,
+            "review": ai_result.get("review"),
+            "findings": [
+                {key: finding[key] for key in ("reviewer", "severity", "problem")}
+                for finding in (ai_result.get("review") or {}).get("findings", [])
+            ],
+        },
     }

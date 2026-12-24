@@ -1,8 +1,14 @@
+# FILE: backend/ai/project_ranker.py
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from backend.ai.analyzer import analyze
+from backend.ai import diagnostics
+from backend.ai.analyzer import with_context
+from backend.ai.llm import generate_json
+from backend.ai.keyword_guard import has_word
+from backend.ai.matcher import MATCH_STRENGTH, PRIORITY_WEIGHT
 from backend.storage import docstore
 
 
@@ -187,29 +193,7 @@ def score_project(
         project=json.dumps(project, indent=2)
     )
 
-    response = analyze(prompt, json_mode=True, max_output_tokens=1200)
-
-    response = response.replace("```json", "")
-    response = response.replace("```", "")
-    response = response.strip()
-
-    start = response.find("{")
-    end = response.rfind("}")
-
-    if start == -1 or end == -1:
-        raise ValueError(
-            f"Gemini did not return JSON.\n\n{response}"
-        )
-
-    json_text = response[start:end + 1]
-
-    try:
-        result = json.loads(json_text)
-
-    except json.JSONDecodeError as e:
-        raise ValueError(
-            f"Invalid project ranking JSON: {str(e)}"
-        )
+    result = generate_json("project_score", prompt, max_output_tokens=1200)
 
     # Validate score ("85%", "85.0" -> 85).
     score = result.get("score", 0)
@@ -236,35 +220,51 @@ def score_project(
     return result
 
 
+def _keyword_score(job_description: str, project: dict) -> int:
+    """Simple overlap score, used when the AI call for a project fails."""
+    terms = set(project.get("technologies", []) or []) | set(project.get("keywords", []) or [])
+    hits = sum(1 for term in terms if isinstance(term, str) and has_word(job_description, term))
+    return min(90, hits * 12)
+
+
 def rank_projects(
     job_description: str
 ) -> dict[str, list[dict[str, Any]]]:
 
-    projects = load_projects()
-
+    projects = [
+        p for p in (load_projects() or [])
+        if isinstance(p, dict) and str(p.get("title") or "").strip()
+    ]
     ranked: list[dict[str, Any]] = []
     failures: list[Exception] = []
 
-    for project in projects:
-        if not isinstance(project, dict):
-            continue
-        title = str(project.get("title") or "").strip()
-        if not title:
-            continue
+    if projects:
+        with ThreadPoolExecutor(max_workers=min(3, len(projects))) as pool:
+            futures = [
+                pool.submit(with_context(score_project), job_description, project)
+                for project in projects
+            ]
 
-        try:
-            result = score_project(job_description, project)
-        except (RuntimeError, ValueError) as error:
-            failures.append(error)
-            result = {"score": 0, "reason": "", "matched_skills": [], "matched_keywords": []}
-
-        ranked.append({
-            "title": title,
-            "score": result["score"],
-            "reason": result["reason"],
-            "matched_skills": result["matched_skills"],
-            "matched_keywords": result["matched_keywords"]
-        })
+        for project, future in zip(projects, futures):
+            try:
+                result = future.result()
+            except Exception as error:
+                failures.append(error)
+                diagnostics.fallback(
+                    "project_ranking", f"keyword score used ({type(error).__name__})"
+                )
+                result = {
+                    "score": _keyword_score(job_description, project),
+                    "reason": "", "matched_skills": [], "matched_keywords": [],
+                }
+            ranked.append({
+                "title": str(project["title"]).strip(),
+                "score": result["score"],
+                "reason": result["reason"],
+                "matched_skills": result["matched_skills"],
+                "matched_keywords": result["matched_keywords"],
+                "featured": bool(project.get("featured")),
+            })
 
     # Every call failed (bad key, outage): report it instead of guessing.
     if failures and len(failures) == len(ranked):
@@ -273,15 +273,65 @@ def rank_projects(
     ranked.sort(
         key=lambda x: (
             x["score"],
+            x["featured"],
             len(x["matched_skills"]),
-            len(x["matched_keywords"])
+            len(x["matched_keywords"]),
         ),
-        reverse=True
+        reverse=True,
     )
 
-    top_projects = ranked[:3]
+    return {"ranked_projects": ranked, "top_projects": ranked[:3]}
 
-    return {
-        "ranked_projects": ranked,
-        "top_projects": top_projects
-    }
+
+# --------------------------------------------------
+# Stage 2: ranking from the evidence-linked match report
+# --------------------------------------------------
+
+def rank_entities(kind: str, job, report, snapshot) -> list[dict]:
+    """Rank records by requirement priority and cited evidence strength."""
+    requirements = {requirement.id: requirement for requirement in job.requirements}
+    total = sum(PRIORITY_WEIGHT[r.priority] for r in job.requirements) or 1.0
+    ranked = []
+    for entity_id in snapshot.of_type(kind):
+        record = snapshot.entities[entity_id]["record"]
+        own_evidence = snapshot.evidence_ids(entity_id)
+        points, matched, terms = 0.0, [], []
+        for match in report.matches:
+            if own_evidence.intersection(match.evidence_ids):
+                requirement = requirements[match.requirement_id]
+                points += PRIORITY_WEIGHT[requirement.priority] * MATCH_STRENGTH[match.match_type]
+                matched.append(f"{requirement.term or requirement.text} ({match.match_type})")
+                if match.match_type == "direct" and requirement.term:
+                    terms.append(requirement.term)
+        ranked.append({
+            "id": entity_id,
+            "title": str(record.get("title") or record.get("position") or "").strip(),
+            "score": round(100 * points / total),
+            "reason": "Supports: " + ", ".join(matched) if matched else "No requirement matched.",
+            "matched_skills": terms,
+            "matched_keywords": [],
+            "featured": bool(record.get("featured")),
+        })
+    ranked.sort(
+        key=lambda item: (
+            item["score"], len(item["matched_skills"]), item["featured"]
+        ),
+        reverse=True,
+    )
+    return ranked
+
+
+def coverage(entity_ids: list[str], job, report, snapshot) -> int:
+    """Share of weighted requirements supported by the selected records."""
+    owned = (
+        set().union(*(snapshot.evidence_ids(entity_id) for entity_id in entity_ids))
+        if entity_ids else set()
+    )
+    priority = {requirement.id: PRIORITY_WEIGHT[requirement.priority]
+                for requirement in job.requirements}
+    got = sum(
+        priority[match.requirement_id] * MATCH_STRENGTH[match.match_type]
+        for match in report.matches
+        if owned.intersection(match.evidence_ids)
+    )
+    return round(100 * got / (sum(priority.values()) or 1.0))

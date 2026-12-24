@@ -278,3 +278,11 @@ def set_secret(email: str, ciphertext: bytes) -> None:
             """,
             (email, ciphertext),
         )
+
+
+def close_pool() -> None:
+    global _pool
+    with _lock:
+        pool, _pool = _pool, None
+    if pool is not None:
+        pool.close()

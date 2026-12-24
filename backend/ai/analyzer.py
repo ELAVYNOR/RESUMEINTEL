@@ -1,9 +1,11 @@
+# backend/ai/analyzer.py
 import contextlib
 import contextvars
 import inspect
 import json
 import logging
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -14,7 +16,13 @@ from google.genai import types
 
 from fastapi import HTTPException
 
+from backend.ai import budget, diagnostics, progress
+from backend.ai.openrouter_client import openrouter_generate
 from backend.ai.meta_client import meta_available, meta_generate, meta_settings
+from backend.qito import capabilities
+from backend.qito.adapters.hooks import resolve_limits
+from backend.qito.errors import ProviderError, TruncationError, classify
+from backend.qito.timing import measure
 from backend.security.request_keys import key_for
 from backend.security.config import is_production
 
@@ -26,19 +34,33 @@ _client = None
 _client_lock = threading.Lock()
 
 
+def _timeout_seconds() -> float:
+    try:
+        return max(5.0, float(os.getenv("LLM_TIMEOUT_SECONDS", "120")))
+    except ValueError:
+        return 120.0
+
+
+def _new_client(api_key: str):
+    return genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(timeout=int(_timeout_seconds() * 1000)),
+    )
+
+
 def _get_client():
     global _client
     if is_production():
         api_key, _ = key_for("gemini")
         if not api_key:
             raise RuntimeError("No Gemini API key saved for this account.")
-        return genai.Client(api_key=api_key)
+        return _new_client(api_key)
     with _client_lock:
         if _client is None:
             api_key = os.getenv("GOOGLE_API_KEY")
             if not api_key:
                 raise RuntimeError("GOOGLE_API_KEY not found in .env")
-            _client = genai.Client(api_key=api_key)
+            _client = _new_client(api_key)
         return _client
 
 
@@ -54,7 +76,7 @@ def _model() -> str:
     return model
 
 
-def _config(json_mode: bool, max_output_tokens: int, level: int):
+def _config(json_mode: bool, max_output_tokens: int, level: int, timeout: float = 0):
     kwargs = {
         "temperature": 0.2,
         "max_output_tokens": max_output_tokens,
@@ -63,15 +85,14 @@ def _config(json_mode: bool, max_output_tokens: int, level: int):
         kwargs["response_mime_type"] = "application/json"
     if level == 0:
         kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+    if timeout:
+        kwargs["http_options"] = types.HttpOptions(timeout=int(timeout * 1000))
     return types.GenerateContentConfig(**kwargs)
 
 
 def _is_temporary(message: str) -> bool:
     upper = message.upper()
-    return any(
-        code in upper
-        for code in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "500", "DEADLINE")
-    )
+    return bool(re.search(r"\b(500|502|503|504|429)\b|UNAVAILABLE|RESOURCE_EXHAUSTED|DEADLINE", upper))
 
 
 def _is_bad_argument(message: str) -> bool:
@@ -85,10 +106,35 @@ def _is_bad_argument(message: str) -> bool:
     return "INVALID_ARGUMENT" in upper
 
 
+MECHANICAL_TASKS = {"title_profile"}
+_GEMINI_GROWTHS = 5
+
+
+def _finish_reason(response) -> str:
+    try:
+        reason = response.candidates[0].finish_reason
+    except (AttributeError, IndexError, TypeError):
+        return ""
+    return str(getattr(reason, "name", reason) or "").upper()
+
+
+def _gemini_output_limit(model: str) -> int | None:
+    """Return a known documented output ceiling, otherwise leave it unclamped."""
+    limits = resolve_limits(model) or {}
+    value = limits.get("output_limit") if limits.get("known") else None
+    return value if type(value) is int and value > 0 else None
+
+
+def _status_of(error) -> int | None:
+    code = getattr(error, "code", None)
+    return code if type(code) is int else None
+
+
 def _gemini_analyze(
     prompt: str,
     json_mode: bool = False,
     max_output_tokens: int = 1200,
+    image: bytes | None = None,
 ) -> str:
     """Send one prompt to Gemini with compatible settings and retries."""
     client = _get_client()
@@ -97,46 +143,83 @@ def _gemini_analyze(
     temporary_retries = 0
     # Compatibility level is per-call, never process-global: one user's bad
     # key must not downgrade every other user's requests.
-    level = 0
+    capability_key = ("gemini", "", model)
+    light = (
+        diagnostics.current_task() in MECHANICAL_TASKS
+        and not capabilities.learned(capability_key).get("thinking_required")
+    )
+    level = 0 if light else 1
+    growths = 0
+    contents = prompt
+    if image:
+        contents = [types.Part.from_bytes(data=image, mime_type="image/png"), prompt]
 
     while True:
+        progress.check()
         try:
-            response = client.models.generate_content(
-                model=model,
-                contents=prompt,
-                config=_config(json_mode, max_output_tokens, level),
-            )
-            log.info(
-                "gemini ok %.1fs level=%d json=%s prompt_chars=%d",
-                time.perf_counter() - started,
-                level,
-                json_mode,
-                len(prompt),
-            )
-            return str(response.text or "").strip()
+            from backend.qito.live_trace import dispatch
+            dispatch()
+            with measure("provider_dispatch"):
+                response = client.models.generate_content(
+                    model=model,
+                    contents=contents,
+                    config=_config(json_mode, max_output_tokens, level,
+                                   budget.call_timeout(_timeout_seconds())),
+                )
         except Exception as error:
             message = str(error)
+            if growths and _is_bad_argument(message):
+                raise TruncationError(
+                    "Gemini output was truncated and a larger allowance was refused"
+                ) from error
             if _is_bad_argument(message) and level < 2:
                 level += 1
-                log.warning(
-                    "model rejected a setting (level %d), retrying simpler: %s",
-                    level - 1,
-                    message[:150],
-                )
+                budget.reserve(diagnostics.current_task())
+                log.warning("model rejected a setting (level %d), retrying simpler", level - 1)
                 continue
-            if _is_temporary(message) and temporary_retries < 2:
+            status = _status_of(error)
+            failure = classify(status, message)
+            temporary = failure.kind == "transient" if status else _is_temporary(message)
+            if (temporary and temporary_retries < 2
+                    and "429" not in message and "RESOURCE_EXHAUSTED" not in message.upper()
+                    and budget.remaining_seconds() > temporary_retries + 1):
                 temporary_retries += 1
-                log.warning(
-                    "gemini temporary error, retry in %ss: %s",
-                    temporary_retries,
-                    message[:200],
-                )
-                time.sleep(temporary_retries)
+                budget.reserve(diagnostics.current_task())
+                log.warning("gemini temporary error, retry in %ss", temporary_retries)
+                budget.retry_sleep(temporary_retries)
                 continue
-            raise RuntimeError(f"Gemini API Error: {message}") from error
+            raise ProviderError(f"Gemini API Error: {message}",
+                                "transient" if temporary else failure.kind, status) from error
+
+        log.info("gemini ok %.1fs level=%d json=%s prompt_chars=%d",
+                 time.perf_counter() - started, level, json_mode, len(prompt))
+        if light and level > 0:
+            capabilities.remember(capability_key, thinking_required=True)
+        usage = getattr(response, "usage_metadata", None)
+        if usage is not None:
+            actual_model = getattr(response, "model_version", None)
+            diagnostics.usage(
+                "gemini",
+                getattr(usage, "prompt_token_count", None),
+                getattr(usage, "candidates_token_count", None),
+                total=getattr(usage, "total_token_count", None),
+                reasoning=getattr(usage, "thoughts_token_count", None),
+                model=actual_model if isinstance(actual_model, str) else model,
+            )
+        with measure("response_parsing"):
+            text = str(response.text or "").strip()
+        if _finish_reason(response) != "MAX_TOKENS":
+            return text
+        larger = capabilities.clamp(max_output_tokens * 3, _gemini_output_limit(model))
+        if growths >= _GEMINI_GROWTHS or larger <= max_output_tokens:
+            raise TruncationError("Gemini returned truncated output")
+        growths += 1
+        max_output_tokens = larger
+        budget.reserve(diagnostics.current_task())
+        log.warning("gemini answer cut off, retrying with max tokens=%d", max_output_tokens)
 
 
-PROVIDERS = ("gemini", "meta")
+PROVIDERS = ("openrouter", "meta", "gemini")
 _request_provider = contextvars.ContextVar("request_provider", default=None)
 _GEMINI_ACCEPTS = set(inspect.signature(_gemini_analyze).parameters)
 
@@ -144,20 +227,30 @@ _GEMINI_ACCEPTS = set(inspect.signature(_gemini_analyze).parameters)
 def set_request_provider(name):
     """Choose the provider for the current request (None = use .env)."""
     if name is not None and name not in PROVIDERS:
-        raise ValueError(f"Unknown provider: {name}. Use gemini or meta.")
+        raise ValueError(f"Unknown provider: {name}. Use openrouter, meta or gemini.")
     return _request_provider.set(name)
 
 
+def _provider_info() -> dict:
+    result = {}
+    for name, prefix in (("gemini", "GOOGLE"), ("meta", "META"), ("openrouter", "OPENROUTER")):
+        if is_production():
+            key, model = key_for(name)
+        else:
+            key = os.getenv(prefix + "_API_KEY", "").strip()
+            model = os.getenv(prefix + "_MODEL", "").strip()
+        result[name] = {"available": bool(key and model), "model": model}
+    return result
+
+
 def default_provider() -> str:
-    if is_production():
-        for name in PROVIDERS:
-            if key_for(name)[0]:
-                return name
-        return "gemini"
-    value = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
-    if value not in PROVIDERS:
-        raise ValueError(f"LLM_PROVIDER must be gemini or meta, not '{value}'")
-    return value
+    value = "auto" if is_production() else os.getenv("LLM_PROVIDER", "auto").strip().lower()
+    if value not in (*PROVIDERS, "auto", ""):
+        raise ValueError("Unknown LLM_PROVIDER")
+    if value in PROVIDERS:
+        return value
+    info = _provider_info()
+    return next((name for name in PROVIDERS if info[name]["available"]), "gemini")
 
 
 def active_provider() -> str:
@@ -165,43 +258,24 @@ def active_provider() -> str:
 
 
 def provider_status() -> dict:
-    """Return configured provider status without exposing API keys."""
-    if is_production():
-        g_key, g_model = key_for("gemini")
-        m_key, m_model = key_for("meta")
-        return {
-            "default": default_provider(),
-            "gemini": {"available": bool(g_key and g_model), "model": g_model},
-            "meta": {"available": bool(m_key and m_model), "model": m_model},
-        }
-    gemini_model = os.getenv("GOOGLE_MODEL", "").strip()
-    return {
-        "default": default_provider(),
-        "gemini": {
-            "available": bool(os.getenv("GOOGLE_API_KEY", "").strip() and gemini_model),
-            "model": gemini_model,
-        },
-        "meta": {"available": meta_available(), "model": meta_settings()["model"]},
-    }
+    return {"default": default_provider(), **_provider_info()}
 
 
 @contextlib.contextmanager
 def use_provider(name):
     """Select a configured provider for the duration of one request."""
-    if name is None and is_production():
-        name = default_provider()
     if name is None:
-        yield
-        return
+        name = default_provider()
 
     if name not in PROVIDERS:
-        raise ValueError(f"Unknown AI provider: {name}. Use gemini or meta.")
+        raise ValueError(f"Unknown AI provider: {name}. Use openrouter, meta or gemini.")
 
     if not provider_status()[name]["available"]:
-        label = "Meta" if name == "meta" else "Gemini"
+        label = {"meta": "Meta", "gemini": "Gemini", "openrouter": "OpenRouter"}[name]
         if is_production():
             raise HTTPException(status_code=412, detail={"code": "api_key_required", "provider": name, "message": f"Add your {label} API key to continue."})
-        keys = "META_API_KEY and META_MODEL" if name == "meta" else "GOOGLE_API_KEY and GOOGLE_MODEL"
+        prefix = {"meta": "META", "gemini": "GOOGLE", "openrouter": "OPENROUTER"}[name]
+        keys = f"{prefix}_API_KEY and {prefix}_MODEL"
         raise ValueError(f"{label} is not set up. Add {keys} to the .env file.")
 
     token = _request_provider.set(name)
@@ -221,12 +295,30 @@ def with_context(function):
     return run
 
 
-def _run_provider(name, prompt, json_mode, max_output_tokens):
+def supports_vision(name: str | None = None) -> bool:
+    """Whether the configured model accepts images. LLM_VISION: auto | on | off."""
+    name = name or active_provider()
+    setting = os.getenv("LLM_VISION", "auto").strip().lower()
+    if setting in ("on", "off"):
+        return setting == "on"
+    model = str(provider_status()[name]["model"] or "").lower()
+    pattern = os.getenv("LLM_VISION_MODELS", "").strip() or (r"gemini-(1\.5|[2-9])" if name == "gemini" else r"(?!)")
+    try:
+        return bool(model and re.search(pattern, model))
+    except re.error:
+        return False
+
+
+def _run_provider(name, prompt, json_mode, max_output_tokens, image=None):
+    more = {"image": image} if image else {}
+    if name == "openrouter":
+        return openrouter_generate(prompt, max_output_tokens=max_output_tokens, json_mode=json_mode, **more)
     if name == "meta":
         return meta_generate(
             prompt,
             max_output_tokens=max_output_tokens,
             json_mode=json_mode,
+            **more,
         )
 
     extras = {
@@ -237,40 +329,21 @@ def _run_provider(name, prompt, json_mode, max_output_tokens):
         )
         if key in _GEMINI_ACCEPTS
     }
-    return _gemini_analyze(prompt, **extras)
+    return _gemini_analyze(prompt, **extras, **more)
 
 
 def analyze(
     prompt: str,
     json_mode: bool = False,
     max_output_tokens: int = 1200,
+    image: bytes | None = None,
 ) -> str:
     """Send a prompt to the selected provider and return plain text."""
-    primary = active_provider()
-    fallback = "" if is_production() else os.getenv("LLM_FALLBACK", "").strip().lower()
-    started = time.perf_counter()
-
-    try:
-        text = _run_provider(primary, prompt, json_mode, max_output_tokens)
-        log.info("llm provider=%s %.1fs", primary, time.perf_counter() - started)
-        return text
-    except Exception as error:
-        if fallback in PROVIDERS and fallback != primary:
-            log.warning(
-                "%s failed (%s). Trying %s.",
-                primary,
-                str(error)[:200],
-                fallback,
-            )
-            text = _run_provider(fallback, prompt, json_mode, max_output_tokens)
-            log.info(
-                "llm provider=%s (fallback) %.1fs",
-                fallback,
-                time.perf_counter() - started,
-            )
-            return text
-        raise
-
+    from backend.qito.gateway import execute
+    return execute(prompt, json_mode=json_mode, max_output_tokens=max_output_tokens,
+                   image=image, active_provider=active_provider, run_provider=_run_provider,
+                   supports_vision=supports_vision, is_production=is_production,
+                   providers=PROVIDERS, budget=budget, diagnostics=diagnostics, progress=progress)
 
 
 JOB_DESCRIPTION_PROMPT = """
@@ -346,7 +419,7 @@ CONDITIONAL SKILL ANALYSIS RULES:
 
 6A. NEEDED CATEGORIES (for a fresher resume):
    - Return "needed_categories": choose ONLY from
-     [languages, ai_ml, databases, tools, cloud, cs_fundamentals, soft_skills].
+     [languages, ai_ml, security, databases, tools, cloud, cs_fundamentals, soft_skills].
    - Include a category when the job names a skill in it OR clearly
      needs it (for example "good programming skills" needs languages;
      "backend role" needs languages, databases, tools; "ML engineer"
@@ -388,28 +461,76 @@ def analyze_job_description(job_description: str) -> dict:
         f"JOB DESCRIPTION TO ANALYZE:\n{job_description}"
     )
 
-    response = analyze(prompt, json_mode=True, max_output_tokens=1500)
+    # Imported here because llm.py itself imports this module.
+    from backend.ai.llm import generate_json
 
-    # Remove markdown formatting if Gemini adds it
-    response = response.replace("```json", "")
-    response = response.replace("```", "")
-    response = response.strip()
+    return generate_json("job_analysis", prompt, max_output_tokens=1500)
 
-    # Extract JSON object only
-    start = response.find("{")
-    end = response.rfind("}")
 
-    if start == -1 or end == -1:
-        raise ValueError(
-            "Gemini did not return a valid JSON object."
-        )
+# --------------------------------------------------
+# Stage 2: structured hiring brief with requirement IDs
+# --------------------------------------------------
 
-    json_text = response[start:end + 1]
+def _unique_requirement_ids(answer: dict) -> None:
+    from backend.ai.json_contract import ContractError
 
-    try:
-        return json.loads(json_text)
+    ids = [requirement["id"] for requirement in answer["requirements"]]
+    if len(ids) != len(set(ids)):
+        raise ContractError("Requirement IDs repeat.", ["requirements: duplicate_id"])
 
-    except json.JSONDecodeError as e:
-        raise ValueError(
-            f"Invalid JSON returned by Gemini: {str(e)}"
-        )
+
+def analyze_job(job_description: str, profile_type: str = "fresher"):
+    """Return the JobAnalysis contract for one job description."""
+    from backend.ai.contracts import JobAnalysis, Requirement
+    from backend.ai.llm import generate_json
+
+    data = {"job_description": job_description, "profile_type": profile_type}
+    answer = generate_json(
+        "job_intelligence",
+        data=data,
+        max_output_tokens=3000,
+        check=_unique_requirement_ids,
+    )
+    requirements = [
+        {key: value for key, value in item.items() if key in Requirement.model_fields}
+        for item in answer["requirements"]
+    ]
+    job = JobAnalysis(
+        run_id=diagnostics.run_id(),
+        provenance=f"model:{active_provider()}",
+        status="optimized",
+        role=answer["role"],
+        level=answer["level"],
+        domain=answer["domain"],
+        requirements=requirements,
+        responsibilities=answer["responsibilities"],
+        preferences=answer.get("preferences", []),
+        ambiguities=answer.get("ambiguities", []),
+    )
+    extra = {
+        "needed_categories": answer["needed_categories"],
+        "keywords": answer["keywords"],
+    }
+    return job, extra
+
+
+def to_legacy_analysis(job, extra: dict) -> dict:
+    """Adapt the structured analysis for legacy consumers."""
+    def terms(*priorities):
+        return list(dict.fromkeys(
+            requirement.term
+            for requirement in job.requirements
+            if requirement.priority in priorities
+            and requirement.type in ("skill", "soft_skill")
+            and requirement.term
+        ))
+
+    return {
+        "role": job.role,
+        "experience": job.level,
+        "skills": terms("mandatory", "preferred"),
+        "inferred_skills": terms("inferred"),
+        "needed_categories": extra.get("needed_categories", []),
+        "keywords": extra.get("keywords", []),
+        "responsibilities": job.responsibilities,
+    }

@@ -1,11 +1,12 @@
+# backend/resume/skill_selector.py
 """Pick only the technical skills a fresher should show for one job."""
 
 import re
 from collections import Counter
 
 
-MAX_TOTAL = 24
-MAX_PER_CATEGORY = 6
+MAX_TOTAL = 28
+MAX_PER_CATEGORY = 8
 MAX_SOFT = 6
 MAX_LANGUAGES_WHEN_VAGUE = 3
 MAX_OTHER_WHEN_VAGUE = 2
@@ -26,6 +27,7 @@ DEFAULT_CLOUD = ("AWS", "Microsoft Azure", "Google Cloud Platform")
 CATEGORY_ORDER = (
     "languages",
     "ai_ml",
+    "security",
     "databases",
     "tools",
     "cs_fundamentals",
@@ -39,6 +41,7 @@ TRIM_ORDER = (
     "cs_fundamentals",
     "tools",
     "databases",
+    "security",
     "ai_ml",
     "languages",
 )
@@ -57,6 +60,10 @@ CATEGORY_TRIGGERS = {
         "machine learning", "ml", "ai", "artificial intelligence",
         "deep learning", "nlp", "data science", "data scientist",
         "generative ai", "genai", "llm", "computer vision", "neural",
+    ],
+    "security": [
+        "security", "cybersecurity", "vulnerability", "siem", "soc",
+        "penetration testing", "network security",
     ],
     "tools": [
         "git", "github", "version control", "docker", "container", "api",
@@ -101,6 +108,7 @@ CONFIRMED_CATEGORY = {
     "postgresql": "databases", "mysql": "databases", "mongodb": "databases",
     "docker": "tools", "git": "tools", "linux": "tools", "fastapi": "tools",
     "aws": "cloud", "microsoft azure": "cloud",
+    "nmap": "security", "wireshark": "security",
 }
 
 
@@ -204,7 +212,8 @@ def select_skills(
         base = [skill for skill in skills if norm(skill) in default_keys]
         direct = [
             skill for skill in skills
-            if asked(skill) and norm(skill) not in default_keys
+            if (asked(skill) or usage[norm(skill)])
+            and norm(skill) not in default_keys
         ]
         direct.sort(key=lambda skill: (-usage[norm(skill)], skills.index(skill)))
         limit = MAX_SOFT if category == "soft_skills" else MAX_PER_CATEGORY
@@ -250,3 +259,57 @@ def select_skills(
         for category in CATEGORY_ORDER
         if category in result
     }
+
+
+# --------------------------------------------------
+# Stage 3: apply the resume plan's skill order
+# --------------------------------------------------
+
+def plan_skills(planned: dict, snapshot, job, report) -> dict:
+    """Order the candidate's own skills for this job.
+
+    Planned names come first, then skills that directly match a requirement,
+    then skills the planned or matched records actually use. Only names from
+    the enabled pool can appear.
+    """
+    direct, supporting = [], set()
+    records = {e.id: e for e in snapshot.contract.evidence}
+    requirements = {r.id: r for r in job.requirements}
+    order = {"mandatory": 0, "preferred": 1, "inferred": 2}
+    for match in sorted(report.matches,
+                        key=lambda m: order[requirements[m.requirement_id].priority]):
+        term = norm(requirements[match.requirement_id].term)
+        if match.match_type == "direct":
+            direct.append(term)
+        for evidence_id in match.evidence_ids:
+            supporting.update(norm(t) for t in records[evidence_id].technologies)
+
+    result = {}
+    for category in CATEGORY_ORDER:
+        pool = snapshot.skill_pool.get(category, [])
+        chosen = [n for n in (planned or {}).get(category, []) if n in pool]
+        chosen += sorted((n for n in pool if norm(n) in direct), key=lambda n: direct.index(norm(n)))
+        if not chosen:
+            chosen = [n for n in pool if norm(n) in supporting][:MAX_OTHER_WHEN_VAGUE + 1]
+        chosen = list(dict.fromkeys(chosen))
+        if chosen:
+            result[category] = chosen[:MAX_SOFT if category == "soft_skills" else MAX_PER_CATEGORY]
+
+    if not result and snapshot.skill_pool.get("languages"):
+        result["languages"] = snapshot.skill_pool["languages"][:MAX_LANGUAGES_WHEN_VAGUE]
+
+    for category in TRIM_ORDER:
+        while sum(map(len, result.values())) > MAX_TOTAL and len(result.get(category, [])) > 1:
+            result[category].pop()
+    return result
+
+
+def add_confirmed(skills: dict, confirmed: list) -> dict:
+    """Add skills the candidate explicitly confirmed knowing."""
+    result = {category: list(names) for category, names in skills.items()}
+    have = {norm(n) for names in result.values() for n in names}
+    for skill in confirmed or []:
+        if norm(skill) not in have:
+            result.setdefault(CONFIRMED_CATEGORY.get(norm(skill), "tools"), []).append(skill.strip())
+            have.add(norm(skill))
+    return {category: result[category] for category in CATEGORY_ORDER if category in result}

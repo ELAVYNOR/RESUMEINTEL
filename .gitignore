@@ -49,3 +49,8 @@ data/keys/
 # Generated output and local package/build metadata
 *.egg-info/
 frontend/dist/
+.agents/
+.claude/
+.codex/
+.pytest_cache/
+

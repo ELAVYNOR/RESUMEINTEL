@@ -26,11 +26,11 @@ def test_resume_templates_use_profile_specific_sections(template_name):
 
     fresher = template.render(profile_type="fresher", **context)
     fresher_headings = (
-        "Career Objective",
+        "Summary",
         "Education",
+        "Technical Skills",
         "Internships",
         "Projects",
-        "Technical Skills",
         "Certifications",
         "Extracurriculars &amp; Awards",
     )
@@ -39,7 +39,7 @@ def test_resume_templates_use_profile_specific_sections(template_name):
 
     experienced = template.render(profile_type="experienced", **context)
     experienced_headings = (
-        "Professional Summary",
+        "Summary",
         "Work Experience",
         "Technical Skills",
         "Projects",

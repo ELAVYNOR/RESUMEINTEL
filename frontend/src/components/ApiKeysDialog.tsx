@@ -53,6 +53,7 @@ const PROVIDERS: {
       "Paste the key and the model name here, then press Save.",
     ],
   },
+  { id: "openrouter", name: "OpenRouter", link: "https://openrouter.ai/keys", linkLabel: "Open OpenRouter", modelHint: "provider/model", steps: ["Create an API key and copy the exact model ID from OpenRouter.", "Paste both values and save."] },
 ];
 
 function errorText(err: unknown): string {
@@ -71,6 +72,7 @@ export default function ApiKeysDialog({ open, onClose, onChanged }: Props) {
   const [drafts, setDrafts] = useState<Record<string, { key: string; model: string }>>({
     gemini: { key: "", model: "" },
     meta: { key: "", model: "" },
+    openrouter: { key: "", model: "" },
   });
   const [busy, setBusy] = useState<KeyProvider | null>(null);
   const [confirming, setConfirming] = useState<KeyProvider | null>(null);

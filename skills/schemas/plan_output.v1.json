@@ -1,0 +1,97 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "$id": "plan_output.v1",
+ "type": "object",
+ "properties": {
+  "target_positioning": {
+   "type": "string"
+  },
+  "section_order": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "projects": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "reason": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ]
+   }
+  },
+  "skills": {
+   "type": "object",
+   "additionalProperties": {
+    "type": "array",
+    "items": {
+     "type": "string"
+    }
+   }
+  },
+  "certifications": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "achievements": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   }
+  },
+  "keyword_mapping": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "keyword": {
+      "type": "string"
+     },
+     "evidence_ids": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    },
+    "required": [
+     "keyword",
+     "evidence_ids"
+    ]
+   }
+  },
+  "omissions": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "reason": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ]
+   }
+  }
+ },
+ "required": [
+  "target_positioning",
+  "projects",
+  "skills"
+ ]
+}

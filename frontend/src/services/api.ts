@@ -3,7 +3,7 @@ import axios from "axios";
 const API = "";
 
 export type ResumeLevel = "Fresher" | "Junior";
-export type Provider = "gemini" | "meta";
+export type Provider = "gemini" | "meta" | "openrouter";
 export type ProfileType = "fresher" | "experienced";
 
 export type ProviderInfo = { available: boolean; model: string };
@@ -12,6 +12,7 @@ export type ProviderStatus = {
   default: Provider;
   gemini: ProviderInfo;
   meta: ProviderInfo;
+  openrouter: ProviderInfo;
 };
 
 export const getProviders = async (): Promise<ProviderStatus> => {

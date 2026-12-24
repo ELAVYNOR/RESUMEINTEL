@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "final_output.v1",
+  "type": "object",
+  "properties": {
+    "artifact_id": {
+      "type": "string"
+    },
+    "draft_version": {
+      "type": "string"
+    },
+    "content_hash": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "ready",
+        "revise",
+        "limited"
+      ]
+    },
+    "differences": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "section": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "formatting_only",
+              "authorized_edit",
+              "material_omission",
+              "unsupported_addition",
+              "changed_meaning"
+            ]
+          },
+          "expected": {
+            "type": "string"
+          },
+          "observed": {
+            "type": "string"
+          },
+          "material": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "section",
+          "kind",
+          "expected",
+          "observed",
+          "material"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "severity": {
+            "enum": [
+              "blocker",
+              "major",
+              "minor"
+            ]
+          },
+          "item_id": {
+            "type": "string"
+          },
+          "evidence_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "correction": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "severity",
+          "item_id",
+          "evidence_ids",
+          "correction"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "candidate_gaps": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "unavailable_checks": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "summary": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "artifact_id",
+    "draft_version",
+    "content_hash",
+    "status",
+    "differences",
+    "findings",
+    "candidate_gaps",
+    "unavailable_checks",
+    "summary"
+  ],
+  "additionalProperties": false
+}

@@ -453,3 +453,15 @@ h2 { font-size: 13px; font-weight: 800; letter-spacing: .6px; color: #14213D;
 .cgpa { font-weight: 400; }
 .cert { margin-bottom: 2px; }
 
+/* ===== One-page fit fixes (keep at the end of the file) ===== */
+@page { size: A4; margin: 9mm; }
+.links a { white-space: nowrap; }
+.section li, .section p { text-align: left; }
+@media print {
+    html, body { width: auto; min-height: 0; }
+    .section, .project, .experience { break-inside: auto; page-break-inside: auto; }
+}
+@media screen {
+    body { max-width: 210mm; margin: 0 auto; padding: 9mm; }
+}
+

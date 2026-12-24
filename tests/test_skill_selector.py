@@ -35,7 +35,7 @@ def test_backend_job_has_no_ai_and_no_injected_cloud():
     pool = load_pool()
     result = select_skills(
         pool,
-        PROJECTS,
+        [],
         {
             "role": "Backend Developer",
             "skills": ["Python", "SQL", "REST API", "Git"],
@@ -49,6 +49,24 @@ def test_backend_job_has_no_ai_and_no_injected_cloud():
         "Google Cloud Platform" in pool.get("cloud", [])
     )
     assert "Python" in result["languages"]
+
+
+def test_project_technologies_are_selected_from_the_saved_pool():
+    result = select_skills(
+        {"tools": ["React", "ChromaDB", "SQLAlchemy"]},
+        [{"technologies": ["React", "ChromaDB"]}],
+        {"role": "Backend Developer"},
+    )
+    assert result["tools"] == ["React", "ChromaDB"]
+
+
+def test_security_category_is_selected_for_a_soc_role():
+    result = select_skills(
+        {"security": ["Nmap", "Wireshark", "SIEM alert triage"]},
+        [],
+        {"role": "SOC analyst"},
+    )
+    assert result["security"] == ["Nmap", "Wireshark"]
 
 
 def test_vague_programming_gets_languages_from_pool():

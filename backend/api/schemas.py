@@ -18,14 +18,14 @@ class ConfirmedResumeRequest(JobDescriptionRequest):
     include_photo: bool = True
     profile_type: ProfileType = "fresher"
     # AI provider for this one request. None = use LLM_PROVIDER from .env.
-    provider: Literal["gemini", "meta"] | None = None
+    provider: Literal["gemini", "meta", "openrouter"] | None = None
 
 
 class DefaultResumeRequest(BaseModel):
     include_photo: bool = True
     profile_type: ProfileType = "fresher"
     # AI provider for this one request. None = use LLM_PROVIDER from .env.
-    provider: Literal["gemini", "meta"] | None = None
+    provider: Literal["gemini", "meta", "openrouter"] | None = None
 
 
 class TitleResumeRequest(BaseModel):
@@ -36,4 +36,4 @@ class TitleResumeRequest(BaseModel):
     include_photo: bool = True
     profile_type: ProfileType = "fresher"
     # AI provider for this one request. None = use LLM_PROVIDER from .env.
-    provider: Literal["gemini", "meta"] | None = None
+    provider: Literal["gemini", "meta", "openrouter"] | None = None

@@ -36,6 +36,7 @@ DEFAULTS = {
     "certifications": [],
     "achievements": [],
     "projects": [],
+    "preferences": {},
 }
 
 
