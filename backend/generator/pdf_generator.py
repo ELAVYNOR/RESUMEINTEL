@@ -230,6 +230,7 @@ def generate_pdfs(jobs: list[tuple], terms: tuple = (), reports: list | None = N
             timeout=int(budget.call_timeout(30.0) * 1000))
         try:
             for html_file, pdf_file in checked:
+                progress.check()
                 report = _render_pdf(browser, html_file, pdf_file, terms, layout)
                 if reports is not None:
                     reports.append(report)

@@ -1,246 +1,218 @@
-<div align="center">
+<p align="center">
+  <img src="docs/banner.svg" alt="ResumeIntel by ELAVYNOR" width="100%">
+</p>
 
-# ResumeAI
+<h1 align="center">RESUMEINTEL</h1>
 
-**Generate ATS-friendly, one-page resumes tailored to any job — in seconds.**
+<p align="center"><strong>One-page resumes tailored to each job, built only from facts you saved.</strong></p>
 
-Paste a job description (or just a job title) and ResumeAI selects your best skills and projects, rewrites them for the role, scores the match, and exports a polished HTML + PDF resume.
+<p align="center">
+  <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white">
+  <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-0.139-009688?logo=fastapi&logoColor=white">
+  <img alt="React 19" src="https://img.shields.io/badge/React-19-20232A?logo=react&logoColor=61DAFB">
+  <img alt="TypeScript 6" src="https://img.shields.io/badge/TypeScript-6-3178C6?logo=typescript&logoColor=white">
+  <img alt="LangGraph" src="https://img.shields.io/badge/LangGraph-pipeline-8B5CF6">
+  <img alt="Docker Compose" src="https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white">
+</p>
 
-![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)
-![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
-![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
-![Vite](https://img.shields.io/badge/Vite-646CFF?logo=vite&logoColor=white)
-![Tailwind](https://img.shields.io/badge/Tailwind-4-06B6D4?logo=tailwindcss&logoColor=white)
-![Docker](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)
-
-</div>
-
----
-
-## Table of Contents
-- [Features](#features)
-- [Architecture](#architecture)
-- [Tech Stack](#tech-stack)
-- [Quick Start (Docker)](#quick-start-docker)
-- [Configuration](#configuration)
-- [Local Development (without Docker)](#local-development-without-docker)
-- [Using the App](#using-the-app)
-- [API Overview](#api-overview)
-- [Project Structure](#project-structure)
-- [Data & Persistence](#data--persistence)
-- [Common Commands](#common-commands)
-- [Troubleshooting](#troubleshooting)
-- [Security Notes](#security-notes)
-- [Contributing](#contributing)
-- [License](#license)
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#first-resume">First resume</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#configuration">Configuration</a> ·
+  <a href="#safety">Safety</a> ·
+  <a href="#troubleshooting">Troubleshooting</a>
+</p>
 
 ---
+
+Save your details once. Paste a job description (or type only a job title), and ResumeIntel selects the most relevant skills and projects, writes the resume, reviews it, and exports an A4 PDF. The web app is titled **ResumeAI**.
 
 ## Features
 
-- **Two ways to generate** – paste a full job description, or enter only a job title and experience level (Fresher / Junior) and let the AI build the job profile.
-- **Agentic self-reflection & RAG** – a LangGraph workflow retrieves relevant saved project evidence through ChromaDB and retries weak drafts; deterministic keyword guardrails reject banned buzzwords and job technologies unsupported by project records.
-- **Smart tailoring** – picks the most relevant skills and ranks your projects against the job, then rewrites summary and project bullets for the role.
-- **ATS scoring** – overall ATS score with skill and project sub-scores, skill match, and skill-gap recommendations.
-- **Recruiter check & validation** – flags weak or missing content before you send the resume.
-- **Keyword highlighting** – optionally bolds job keywords that actually appear in your resume.
-- **One-page guarantee** – content is auto-fitted to a single page; you get a clear error if it can't fit.
-- **Photo and no-photo versions** – generates both `resume.pdf` and `resume_photo.pdf`.
-- **Multiple AI providers** – Gemini or Meta, selectable per request, with optional fallback and per-node latency telemetry in the backend pipeline.
-- **Profile manager UI** – dashboard with modules for Personal, Contact, Summary, Skills, Experience, Education, Projects, Certifications and Achievements.
-- **One-command deployment** – fully containerised with Docker Compose.
+| | |
+| --- | --- |
+| **Two ways to start** | A full job description, or a job title and experience level |
+| **Evidence-linked writing** | Claims point back to your saved records; numbers and technologies are checked |
+| **Four reviewers** | Evidence audit, ATS fit, recruiter and technical reviews, then targeted revisions |
+| **One-page PDF** | Zooms or trims to fit, then checks page size, text, links and reading order |
+| **With or without photo** | Two templates, ordered differently for freshers and experienced candidates |
+| **Your choice of AI** | Google Gemini, Meta or OpenRouter, with your own key |
+| **Private accounts** | Google Sign-In or password, with stored data and API keys encrypted |
 
-## Architecture
+## Install
 
-```mermaid
-flowchart LR
-    U[Browser] -->|http://localhost:8080| N[nginx + React build]
-    N -->|/generate /skills /projects ... /generated| B[FastAPI backend]
-    B --> D[(data/ JSON files)]
-    B --> T[Jinja2 templates]
-    B --> L[LangGraph resume workflow]
-    D --> R[ChromaDB project evidence index]
-    L -->|retrieve evidence| R
-    R -->|relevant project evidence| L
-    L --> M[Gemini / Meta API]
-    B --> P[Playwright + Chromium]
-    P --> G[(generated/ HTML + PDF)]
+You need an API key from at least one provider: [Gemini](https://aistudio.google.com/apikey), [Meta](https://llama.developer.meta.com/) or [OpenRouter](https://openrouter.ai/keys).
+
+```bash
+git clone https://github.com/ELAVYNOR/RESUMEINTEL.git
+cd RESUMEINTEL
 ```
 
-The frontend container serves the UI and reverse-proxies API calls to the backend, so there is **no CORS or URL configuration** to manage.
+### Option 1: Docker
 
-## Tech Stack
-
-| Layer | Technology |
-|---|---|
-| Frontend | React 19, TypeScript, Vite, Tailwind CSS 4, React Router, Axios |
-| Backend | FastAPI, Pydantic, Uvicorn, Jinja2, BeautifulSoup |
-| AI | Google Gemini (`google-genai`), Meta API, LangGraph, ChromaDB |
-| PDF | Playwright + Chromium |
-| Deployment | Docker, Docker Compose, nginx |
-
-## Quick Start (Docker)
-
-### Prerequisites
-- [Docker](https://docs.docker.com/get-docker/) with the Compose plugin (`docker compose version`)
-- A free [Gemini API key](https://aistudio.google.com/apikey)
-- About 3 GB of free disk and 2 GB+ RAM for Docker
-
-### Steps
 ```bash
-# 1. Clone
-git clone https://github.com/mohit7705/ResumeAI-ATS-Resume-Builder.git ResumeAI
-cd ResumeAI
-
-# 2. Configure
-cp .env.example .env
-#    open .env and set GOOGLE_API_KEY
-
-# 3. Add one profile photo (.jpg or .png)
-mkdir -p assets && cp /path/to/photo.jpg assets/
-
-# 4. Build and run
+cp .env.example .env      # add your API key
 docker compose up --build
 ```
 
-Open **http://localhost:8080**. The first build takes a few minutes (Python packages and Chromium); later starts are fast.
+Open <http://localhost:8080>.
 
-Run in the background with `docker compose up -d --build`.
+### Option 2: Local development
+
+Needs Python 3.10 or later and Node.js 22.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate     # Windows: .venv\Scripts\activate
+pip install -e .
+resumeai setup                # Python, Chromium and npm packages; creates .env
+# add your API key to .env
+resumeai start
+```
+
+Open <http://localhost:5173>.
+
+| Command | Action |
+| --- | --- |
+| `resumeai start` | Start backend and frontend |
+| `resumeai start --background` | Start and return to the terminal |
+| `resumeai status` | Show what is running |
+| `resumeai stop` | Stop background servers |
+
+The first generation needs internet access: ChromaDB downloads its embedding model once.
+
+## First resume
+
+1. Fill in **Profile**, **Contact**, **Education**, **Technical skills** and **Projects**. Add experience, certifications and achievements if you have them.
+2. Open **Resume generator**.
+3. Choose a provider and your profile type (fresher or experienced).
+4. Paste a job description, or enter a job title.
+5. Generate, read the review notes, then download the PDF.
+
+Always read the result before sending it. Scores in the app are estimates, not the score of any employer's system.
+
+## How it works
+
+```mermaid
+flowchart TD
+    A[Job description or title] --> B[Snapshot your records as evidence]
+    B --> C[Analyze job and match evidence]
+    C --> D[Plan and write]
+    D --> E[Evidence, ATS, HR and technical reviews]
+    E -->|fixable findings| F[Revise]
+    F --> E
+    E --> G[Render A4 PDF]
+    G --> H[Verify and publish]
+```
+
+The pipeline is a LangGraph state graph. It allows up to two drafts and two improvement cycles. Prompts and output schemas live in [`skills/`](skills/).
+
+One resume takes many AI calls (roughly a dozen or more), so check your provider's limits and pricing.
+
+### Tech stack
+
+| Layer | Tools |
+| --- | --- |
+| Backend | Python, FastAPI, Pydantic, LangGraph, ChromaDB |
+| AI | Gemini, Meta, OpenRouter |
+| Documents | Jinja2, Playwright (Chromium), pypdf, pypdfium2 |
+| Frontend | React, TypeScript, Vite, Tailwind CSS, Axios |
+| Data | JSON files (local), PostgreSQL on Neon (production) |
+| Deployment | Docker Compose, nginx |
+
+### Project structure
+
+```text
+backend/
+  ai/          pipeline, providers, matching, reviews
+  api/         REST routes
+  generator/   HTML and PDF rendering and verification
+  resume/      resume assembly and skill selection
+  security/    sign-in, API keys
+  storage/     JSON and PostgreSQL storage, encryption
+  qito/        AI request handling and caching
+frontend/      React app
+skills/        prompt library and JSON schemas
+templates/     resume HTML and CSS
+scripts/       maintenance and audit tools
+tests/         pytest suite
+```
 
 ## Configuration
 
-All settings live in `.env` (copy from `.env.example`).
+Settings come from `.env`. Never commit it.
 
-| Variable | Required | Description | Example |
-|---|---|---|---|
-| `GOOGLE_API_KEY` | Yes (for Gemini) | Gemini API key | `AIza...` |
-| `GOOGLE_MODEL` | Yes (for Gemini) | Gemini model name | `gemini-2.5-flash` |
-| `LLM_PROVIDER` | No | Default provider: `gemini` or `meta` | `gemini` |
-| `LLM_FALLBACK` | No | Provider to use if the main one fails | `meta` |
-| `META_API_KEY` | No | Meta API key | |
-| `META_MODEL` | No | Meta model name | `muse-spark-1.1` |
-| `META_API_BASE` | No | Meta API base URL | `https://api.meta.ai/v1` |
-| `APP_PORT` | No | Host port for the app (default `8080`) | `9000` |
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `APP_MODE` | `local` | `local` or `production` |
+| `LLM_PROVIDER` | `gemini` | `gemini`, `meta` or `openrouter` |
+| `GOOGLE_API_KEY`, `GOOGLE_MODEL` | | Gemini (local mode) |
+| `META_API_KEY`, `META_MODEL` | | Meta (local mode) |
+| `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` | | OpenRouter (local mode) |
+| `RESUME_MAX_IMPROVEMENTS` | `2` | Improvement cycles, 0 to 5 |
+| `RESUME_TARGET_SCORE` | `90` | Review score to aim for |
+| `DATABASE_URL`, `OWNER_EMAIL` | | Database, and whose data local mode mirrors |
+| `APP_PORT` | `8080` | Docker port |
 
-After changing `.env`: `docker compose up -d --force-recreate backend`.
-
-## Local Development (without Docker)
-
-One-time setup (from the project root, with a virtual environment active):
-```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -e .          # installs the `resumeai` command
-resumeai setup            # Python packages, Chromium, npm packages, .env
-```
-Then add your keys to `.env` and start everything with one command:
-```bash
-resumeai start            # backend :8000 + frontend :5173, opens the browser
-```
-`resumeai start -b` runs in the background (`resumeai stop` to stop), and
-`resumeai status` shows what is running. Options: `--port`, `--backend-port`,
-`--no-browser`, `--no-reload`.
-
-Run the tests with `pip install -r requirements-dev.txt && pytest tests/`.
-
-> Storage: profile data lives in `data/` JSON files, or in PostgreSQL when a
-> database is configured (see `backend/storage/db.py`).
-
-## Using the App
-
-1. **Fill your profile** – complete Personal, Contact, Summary, Skills, Experience, Education, Projects, Certifications and Achievements. The dashboard shows your completion progress.
-2. **Open the Resume page** and choose a mode:
-   - *Job description* – paste the posting.
-   - *Job title* – enter a title and level.
-3. Choose the AI provider, keyword highlighting, and whether to include the photo version.
-4. **Generate** – review the ATS score, skill match, gap recommendations, recruiter check and top projects.
-5. **Preview and download** the HTML or PDF.
-
-## API Overview
-
-Interactive docs are available at **http://localhost:8080/docs** when the app is running.
-
-| Method | Endpoint | Purpose |
-|---|---|---|
-| `POST` | `/generate` | Generate a resume from a job description |
-| `POST` | `/generate/title` | Generate a resume from a job title and level |
-| `GET` | `/ai/providers` | Available AI providers and models |
-| `GET/PUT` | `/personal`, `/contact`, `/summary`, `/skills` | Profile data |
-| `GET/POST…` | `/experience`, `/education`, `/projects`, `/certifications`, `/achievements` | List-based profile sections |
-| `GET` | `/generated/...` | Generated HTML and PDF files |
-
-## Project Structure
-
-```
-ResumeAI/
-├── backend/                 # FastAPI application
-│   ├── main.py              # App entry point and resume pipeline
-│   ├── ai/                  # LangGraph workflow, ChromaDB RAG, LLM clients, matching and guardrails
-│   ├── api/                 # CRUD routers for profile data
-│   ├── resume/              # Engine, builder, validator, highlighter, recruiter check
-│   ├── generator/           # HTML (Jinja2) and PDF (Playwright) generation
-│   ├── models/  utils/  core/  data/
-├── frontend/                # React + Vite app
-│   ├── src/
-│   │   ├── modules/         # Feature screens (resume, skills, projects, ...)
-│   │   ├── components/      # Layout and UI components
-│   │   ├── services/        # API clients
-│   │   └── context/         # App, theme and toast state
-│   ├── Dockerfile
-│   └── nginx.conf
-├── templates/               # Resume HTML + CSS templates
-├── data/                    # Your resume data (JSON, git-ignored)
-├── assets/                  # Profile photo (git-ignored)
-├── generated/               # Output HTML/PDF (git-ignored)
-├── tests/
-├── Dockerfile               # Backend image
-├── docker-compose.yml
-├── docker-entrypoint.sh     # Seeds empty data files on first run
-├── requirements.txt
-└── .env.example
-```
-
-## Data & Persistence
-
-- `./data` and `./assets` are **bind-mounted** into the backend container, so your data survives rebuilds and can be edited on disk.
-- Empty data files are created automatically on first run.
-- Generated resumes are stored in the `generated` Docker volume.
-
-## Common Commands
+### Production
 
 ```bash
-docker compose up -d --build      # start in background
-docker compose ps                 # status
-docker compose logs -f backend    # backend logs
-docker compose restart backend    # restart backend
-docker compose down               # stop (data is kept)
-docker compose down -v            # stop and remove generated files
+APP_MODE=production
+DATABASE_URL=postgresql://...
+GOOGLE_CLIENT_ID=...
+SESSION_SECRET=...            # python -c "import secrets; print(secrets.token_urlsafe(48))"
+KEY_ENCRYPTION_SECRET=...     # python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+ALLOWED_EMAILS=               # optional, comma separated
+ALLOW_PASSWORD_SIGNUP=false
 ```
+
+Serve the site over HTTPS. Users add their own AI keys in the app. Keep `KEY_ENCRYPTION_SECRET` backed up: without it, stored data cannot be decrypted.
+
+## Safety
+
+- **Local mode has no login.** Keep it on your own machine. Docker binds to `127.0.0.1` by default.
+- **Your data goes to the AI provider you choose.** Job text and resume content are sent to it.
+- **Encryption at rest** in production: Fernet for data, photos and API keys; scrypt for passwords.
+- **Fabrication checks reduce errors, they do not remove them.** You are responsible for what you send.
+
+With a production server running, you can audit it:
+
+```bash
+python scripts/security_audit.py http://localhost:8080
+```
+
+It creates two temporary accounts and deletes them afterwards.
+
+## Development
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+
+cd frontend
+npm ci
+npm test
+npm run lint
+npm run build
+```
+
+The backend tests use a fake model, so no API key is needed. `tests/test_skill_selector.py` expects project data in `data/projects/projects.json`.
 
 ## Troubleshooting
 
-| Problem | Solution |
-|---|---|
-| `env file .env not found` | Run `cp .env.example .env`. |
-| `GOOGLE_API_KEY not found` | Set the key in `.env`, then recreate the backend container. |
-| UI loads but requests fail | Make sure `frontend/src` has no `127.0.0.1:8000` left, then rebuild the frontend. |
-| `No photo found` / `Found N photos` | Keep exactly one `.jpg` or `.png` in `assets/`. |
-| `Resume is still more than 1 page` | Shorten the summary, project bullets or experience text. |
-| PDF generation crashes | Increase Docker memory (Docker Desktop → Settings → Resources). |
-| Port already in use | Set `APP_PORT` in `.env` to a free port. |
-| Slow first request | AI + PDF generation can take up to a minute; nginx allows up to 5 minutes. |
-
-## Security Notes
-
-- Never commit `.env`; only `.env.example` belongs in the repository.
-- `data/` may contain personal information – keep it git-ignored in public repositories.
-- Rotate your API key immediately if it is ever exposed.
+| Problem | What to do |
+| --- | --- |
+| `Python packages missing` | Run `resumeai setup` with the virtual environment active |
+| Port already in use | `resumeai start --port 5174 --backend-port 8001` |
+| PDF generation fails | `playwright install chromium` (on Linux add `--with-deps`) |
+| Provider shows as unavailable | Check the key and model name in `.env`, then restart |
+| `generated` directory error | Start with `resumeai start`, or create the folder first |
 
 ## Contributing
 
-1. Fork the repository and create a feature branch: `git checkout -b feature/my-change`
-2. Make your changes and run the tests: `pytest tests/`
-3. Commit with a clear message and open a pull request.
+Create a branch, make your change, run the tests, and open a pull request.
 
-## License
+---
 
-Add your license here (for example MIT) and include a `LICENSE` file in the repository root.
+<p align="center">by <strong>ELAVYNOR</strong></p>

@@ -21,6 +21,7 @@ import {
   type ResumeLevel,
 } from "../../services/api";
 import { cancelRun, getRun, startRun, type RunEvent, type QitoMetrics } from "../../services/runs";
+import { mergeEvents } from "../../utils/progress";
 import ReviewPanel from "../../components/ReviewPanel";
 
 import Container from "../../components/ui/Container";
@@ -129,6 +130,7 @@ export default function ResumeModule() {
   const [canceling, setCanceling] = useState(false);
   const [stale, setStale] = useState(false);
   const busy = useRef(false);
+  const follower = useRef(0);
   const alive = useRef(true);
   const resultsRef = useRef<HTMLDivElement>(null);
   const skillMatch = result?.skill_match;
@@ -199,17 +201,20 @@ export default function ResumeModule() {
     setQito(null);
     let last = 0;
     let errors = 0;
+    const mine = ++follower.current;
+    const current = () => alive.current && follower.current === mine;
 
-    while (alive.current) {
+    while (current()) {
       try {
         const view = await getRun(id, last);
         errors = 0;
+        if (!current()) break;
         setQito(view.qito ?? null);
         setCanceling(view.status === "canceling");
         const fresh = view.events.filter((e) => e.sequence > last);
         if (fresh.length) {
-          last = fresh[fresh.length - 1].sequence;
-          setEvents((all) => [...all, ...fresh]);
+          last = Math.max(...fresh.map((event) => event.sequence));
+          setEvents((all) => mergeEvents(all, fresh, id));
         }
         if (view.terminal) {
           if (view.result) {
@@ -236,7 +241,7 @@ export default function ResumeModule() {
       await new Promise((done) => window.setTimeout(done, 1200));
     }
 
-    if (!alive.current) return;
+    if (!current()) return;
     runStorage(null);
     busy.current = false;
     setRunId(null);
@@ -510,19 +515,20 @@ export default function ResumeModule() {
       {loading && (
         <div className="gen-progress" aria-live="polite">
           <ol>
-            {Array.from(
-              new Map(events.map((e) => [`${e.stage}:${e.revision}`, e])).values()
-            ).map((e) => (
+            {events.map((e) => (
               <li
-                key={`${e.stage}:${e.revision}`}
+                key={e.task_id ?? `${e.stage}:${e.revision}`}
                 className={e.state === "done" ? "is-done" : "is-active"}
               >
                 <span aria-hidden="true">
-                  {e.state === "done" ? "✓" : e.state === "failed" ? "✕" : "◌"}
+                  {e.state === "done" ? "✓" : e.state === "failed" || e.state === "cancelled" ? "✕" : "◌"}
                 </span>
                 {STAGES[e.stage] ?? e.stage.replace(/_/g, " ")}
                 {e.revision ? ` (revision ${e.revision})` : ""}
+                {(e.attempt ?? 1) > 1 ? ` · pass ${e.attempt}` : ""}
+                {e.state === "queued" ? " queued" : ""}
                 {e.state === "failed" ? " unavailable" : ""}
+                {e.state === "cancelled" ? " canceled" : ""}
               </li>
             ))}
           </ol>
@@ -536,7 +542,7 @@ export default function ResumeModule() {
         <strong>QITO · API optimization</strong>
         <p>{qito?.dispatches ? `${qito.dispatches} API dispatches traced` : "Waiting for API activity"}</p>
         {qito && <>
-          <p>Validated cache hits: {qito.cache_hits ?? 0}</p><p>Semantic passes: {qito.semantic_passes ?? 0} · Full-context fallbacks: {qito.semantic_fallbacks ?? 0}</p>
+          <p>Validated cache hits: {qito.cache_hits ?? 0}</p><p>Retried attempts: {qito.retries ?? 0} · Failed attempts: {qito.failures ?? 0}</p><p>Semantic passes: {qito.semantic_passes ?? 0} · Full-context fallbacks: {qito.semantic_fallbacks ?? 0}</p>
         </>}
         {qito && (qito.dispatches > 0 || qito.trace.length > 0) && <>
           <p>Without prompt compression (estimated text input): {qito.before.toLocaleString()}</p>
@@ -551,7 +557,7 @@ export default function ResumeModule() {
           <small>Estimates exclude images and provider overhead. No unoptimized API call is made. Retries are included; missing usage is not zero.</small>
           <details><summary>Live request trace</summary>
             <ol>{qito.trace.map((event, index) => <li key={index}>
-              {event.provider} · {event.kind === "dispatch" ? `${event.task}: ${event.before} → ${event.after} estimated` : event.kind === "usage" ? `reported input ${event.input ?? "unknown"}, output ${event.output ?? "unknown"}, total ${event.total ?? "unknown"}, reasoning ${event.reasoning ?? "unknown"}${event.model ? ` · ${event.model}` : ""}` : `${event.kind} · ${event.task ?? ""}`}
+              {event.provider} · {event.kind === "retry" || event.kind === "failure" ? `${event.kind}: ${event.task} attempt ${event.attempt} (${event.kind_of_failure}${event.status ? `, HTTP ${event.status}` : ""})` : event.kind === "dispatch" ? `${event.task}: ${event.before} → ${event.after} estimated` : event.kind === "usage" ? `reported input ${event.input ?? "unknown"}, output ${event.output ?? "unknown"}, total ${event.total ?? "unknown"}, reasoning ${event.reasoning ?? "unknown"}${event.model ? ` · ${event.model}` : ""}` : `${event.kind} · ${event.task ?? ""}`}
             </li>)}</ol>
           </details>
         </>}

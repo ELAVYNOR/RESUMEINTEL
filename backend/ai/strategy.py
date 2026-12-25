@@ -1,7 +1,7 @@
 # backend/ai/strategy.py
 """Stage 3: decide what the resume will contain before any prose is written."""
 from backend.ai import diagnostics
-from backend.ai.contracts import ResumePlan
+from backend.ai.contracts import RETRIEVAL_ONLY, ResumePlan
 from backend.ai.json_contract import ContractError
 from backend.ai.llm import generate_json
 from backend.resume.skill_selector import plan_skills
@@ -67,7 +67,7 @@ def build_plan(job, report, snapshot, ranking: list[dict], analysis: dict):
     budget = snapshot.budget
     data = {
         "job": job.model_dump(include={"role", "level", "domain", "requirements",
-                                       "responsibilities"}),
+                                       "responsibilities"}, exclude=RETRIEVAL_ONLY),
         "matches": [m.model_dump() for m in report.matches],
         "projects": [{**_record(snapshot, r["id"]), "rank": i + 1, "why": r["reason"]}
                      for i, r in enumerate(ranking)],

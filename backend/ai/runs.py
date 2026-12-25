@@ -1,7 +1,6 @@
 # backend/ai/runs.py
 """In-memory, user-scoped generation runs (one server process)."""
 import contextvars
-import copy
 import logging
 import threading
 import time
@@ -15,6 +14,7 @@ from backend.qito.response_cache import ResponseCache
 TTL_SECONDS = 1800
 MAX_RUNS = 100
 DONE = ("optimized", "partial", "fallback", "failed", "canceled")
+ENDED = ("done", "failed", "cancelled")
 
 _runs: dict = {}
 _lock = threading.Lock()
@@ -31,25 +31,40 @@ class Run:
                      "total": 0, "total_reports": 0, "reasoning": 0, "reasoning_reports": 0,
                      "input_reports": 0, "output_reports": 0, "image_dispatches": 0,
                      "cache_hits": 0, "semantic_passes": 0, "semantic_fallbacks": 0,
+                     "retries": 0, "failures": 0,
                      "timings_ms": {}, "timing_counts": {}, "trace": []}
         self.result = self.error = None
         self.cancel = threading.Event()
+        self.sealed = False
         self.updated = time.time()
         self._lock = threading.Lock()
+        self._tasks: dict = {}
 
-    def add(self, stage, state="active", revision=0, message=""):
+    def add(self, stage, state="active", revision=0, message="", lane=""):
         with self._lock:
-            if self.status in DONE:       # nothing is added to a finished run
+            if self.status in DONE:
                 return
-            self.updated = time.time()
-            self.events.append({
-                "run_id": self.id, "sequence": len(self.events) + 1, "stage": stage,
-                "state": state, "revision": revision, "timestamp": self.updated,
-                "message": message})
+            task_id = f"{stage}:{revision}" + (f":{lane}" if lane else "")
+            attempt, last = self._tasks.get(task_id, (1, None))[:2]
+            if last in ENDED:
+                if state not in ("queued", "active"):
+                    return
+                attempt += 1
+            elif state == last or (state == "queued" and last == "active"):
+                return
+            self._event(task_id, attempt, stage, state, revision, message)
+
+    def _event(self, task_id, attempt, stage, state, revision, message):
+        self._tasks[task_id] = (attempt, state, stage, revision)
+        self.updated = time.time()
+        self.events.append({
+            "run_id": self.id, "sequence": len(self.events) + 1, "stage": stage,
+            "state": state, "revision": revision, "timestamp": self.updated,
+            "message": message, "task_id": task_id, "attempt": attempt})
 
     def add_metric(self, detail):
         with self._lock:
-            if self.status in DONE:
+            if self.status in DONE and detail.get("kind") != "usage":
                 return
             qito = self.qito
             if detail["kind"] == "timing":
@@ -72,6 +87,8 @@ class Run:
                     "semantic_fallback": "semantic_fallbacks",
                 }[detail["kind"]]
                 qito[key] += 1
+            elif detail["kind"] in ("retry", "failure"):
+                qito["retries" if detail["kind"] == "retry" else "failures"] += 1
             elif detail["kind"] == "usage":
                 for key in ("input", "output", "total", "reasoning"):
                     if detail.get(key) is not None:
@@ -84,7 +101,8 @@ class Run:
         with self._lock:
             return {"run_id": self.id, "status": self.status,
                     "terminal": self.status in DONE,
-                    "qito": copy.deepcopy(self.qito),
+                    "qito": {k: v.copy() if isinstance(v, (dict, list)) else v
+                             for k, v in self.qito.items()},
                     "events": [e for e in self.events if e["sequence"] > after],
                     "result": self.result if self.status in DONE else None,
                     "error": self.error}
@@ -98,10 +116,17 @@ class Run:
 
     def request_cancel(self) -> None:
         with self._lock:
-            if self.status not in DONE:
+            if self.status not in DONE and not self.sealed:
                 self.cancel.set()
                 self.status = "canceling"
                 self.updated = time.time()
+
+    def seal(self) -> bool:
+        with self._lock:
+            if self.cancel.is_set() or self.status in DONE:
+                return False
+            self.sealed = True
+            return True
 
     def finish(self, status, result=None, error=None):
         with self._lock:
@@ -109,6 +134,11 @@ class Run:
                 return
             if self.cancel.is_set():
                 status, result, error = "canceled", None, None
+            if status in ("canceled", "failed"):
+                ending = "cancelled" if status == "canceled" else "failed"
+                for task_id, (attempt, state, stage, revision) in list(self._tasks.items()):
+                    if state not in ENDED:
+                        self._event(task_id, attempt, stage, ending, revision, "")
             self.status, self.result, self.error = status, result, error
             self.updated = time.time()
 

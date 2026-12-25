@@ -9,12 +9,13 @@ import uuid
 
 from backend.ai import diagnostics
 from backend.ai.budget import limits
+from backend.ai.contracts import RETRIEVAL_ONLY
 from backend.ai.keyword_guard import BANNED_WORDS, has_word, proper_case
 from backend.ai.llm import generate_json
 from backend.ai.project_rewriter import check_bullets
 from backend.ai.resume_writer import _summary_problem, saved_lines
-from backend.ai.reviewers import (SCORERS, blockers, composite, known_ids, review_items,
-                                  view_of)
+from backend.ai.reviewers import (SCORERS, blockers, composite, entity_ids, known_ids,
+                                  review_items, view_of)
 from backend.ai.summary_generator import fallback_summary
 from backend.resume.tailor import headline_problem
 from backend.resume.validator import check_draft
@@ -94,7 +95,7 @@ def revise(version: dict, job, snapshot, analysis: dict):
     """Ask for targeted edits. Returns (new draft or None, record of what happened)."""
     draft, items = version["draft"], version["items"]
     findings = actionable(version["reports"], items, limits()["target"])
-    ids, evidence = known_ids(draft, items), snapshot.evidence_ids()
+    ids = known_ids(draft, items)
 
     def check(answer):
         entries = answer["patches"] + answer["revision_plan"]
@@ -104,7 +105,11 @@ def revise(version: dict, job, snapshot, analysis: dict):
 
     data = {**view_of(draft, job, snapshot, items), "findings": findings,
             "skill_pool": snapshot.skill_pool, "budget": snapshot.budget}
-    data["evidence"] = [e for e in data["evidence"] if e["id"] in evidence]
+    data["findings"] = list({(f["item_id"], f["severity"], f["rationale"], f["action"]): f
+                             for f in findings}.values())
+    targets = {f["item_id"] for f in findings}
+    if not any(target == "skills" or target.startswith("skills.") for target in targets):
+        del data["skill_pool"]
     answer = generate_json("draft_revision", data=data, max_output_tokens=4000, check=check)
 
     allowed = {f["item_id"] for f in findings}
@@ -146,22 +151,30 @@ def apply_patches(draft: dict, patches: list, items: list, allowed: set, snapsho
             applied.append({"item_id": patch["item_id"], "op": patch["op"],
                             "reason": patch["reason"]})
 
-    _remove_bullets(new, removals, rejected, applied)
+    _remove_bullets(new, removals, rejected, applied, snapshot)
     if content_hash(new) == content_hash(draft):
         return None, applied, rejected
     new["parent_id"], new["draft_id"] = draft["draft_id"], uuid.uuid4().hex
     return new, applied, rejected
 
 
-def _records(draft: dict, item: dict):
+def _record_of(draft: dict, item: dict, snapshot):
+    """Resolve the owning record by saved-record identity, not matching wording."""
+    records = draft[item["section"]]
+    if item["section"] == "projects":
+        ids = [record.get("id") for record in records]
+    else:
+        kind, drop = (("experience", ("highlights",)) if item["section"] == "experience"
+                      else ("achievement", ("description",)))
+        ids = entity_ids(records, kind, snapshot, drop)
+    return next((record for record, entity_id in zip(records, ids)
+                 if entity_id == item["entity_id"]), None)
+
+
+def _records(draft: dict, item: dict, snapshot):
     """The draft record and bullet number behind a bullet item."""
     number = int(item["item_id"].rsplit(".", 1)[1])
-    for record in draft[item["section"]]:
-        if record.get("id") == item["entity_id"] or (
-                item["section"] == "experience"
-                and item["text"] in (record.get("highlights") or [])):
-            return record, number
-    return None, number
+    return _record_of(draft, item, snapshot), number
 
 
 def _replace(new, item, patch, items, snapshot, analysis) -> str:
@@ -185,7 +198,7 @@ def _replace(new, item, patch, items, snapshot, analysis) -> str:
                   if i["section"] in ("projects", "experience") and i["item_id"] != item_id]
         good, why = check_bullets([{"text": text, "evidence_ids": ids}], item["entity_id"],
                                   snapshot, analysis, 1, others)
-        record, number = _records(new, item)
+        record, number = _records(new, item, snapshot)
         if not good or record is None:
             return "; ".join(why) or "bullet not found"
         record["highlights"][number] = good[0]["text"]
@@ -195,9 +208,10 @@ def _replace(new, item, patch, items, snapshot, analysis) -> str:
         if (numbers or not set(ids) <= snapshot.evidence_ids(item["entity_id"])
                 or any(has_word(text, w) for w in BANNED_WORDS)):
             return "achievement is not supported"
-        for record in new["achievements"]:
-            if record.get("description") == item["text"]:
-                record["description"] = text
+        record = _record_of(new, item, snapshot)
+        if record is None:
+            return "achievement not found"
+        record["description"] = text
     else:
         return "this line can only be reordered"
     new["claim_evidence"][item_id] = ids
@@ -215,11 +229,11 @@ def _reorder(new, item, patch, snapshot) -> str:
     return ""
 
 
-def _remove_bullets(new, removals, rejected, applied) -> None:
+def _remove_bullets(new, removals, rejected, applied, snapshot) -> None:
     """Remove from the last line up, keeping at least one line, and renumber."""
     claims = new["claim_evidence"]
     for item in sorted(removals, key=lambda i: int(i["item_id"].rsplit(".", 1)[1]), reverse=True):
-        record, number = _records(new, item)
+        record, number = _records(new, item, snapshot)
         if record is None or len(record["highlights"]) < 2:
             rejected.append({"item_id": item["item_id"], "why": "keep at least one line"})
             applied[:] = [a for a in applied if a["item_id"] != item["item_id"]]
@@ -254,7 +268,9 @@ def restore_saved(version: dict, snapshot, projects: list, analysis: dict):
             new["summary"] = saved or fallback_summary(projects)
             claims.pop("summary", None)
         elif ".bullet." in item_id:
-            record, number = _records(new, item)
+            record, number = _records(new, item, snapshot)
+            if record is None:
+                continue
             used = {t.rstrip(" .").casefold() for t in record["highlights"]}
             lines = saved_lines(snapshot, item["entity_id"])
             cited = [l for l in lines if l[1] in item["evidence_ids"]]
@@ -264,9 +280,9 @@ def restore_saved(version: dict, snapshot, projects: list, analysis: dict):
             claims[item_id] = [line[1]]
         elif item["section"] == "achievements":
             saved = snapshot.entities[item["entity_id"]]["record"].get("description", "")
-            for record in new["achievements"]:
-                if record.get("description") == item["text"]:
-                    record["description"] = saved
+            record = _record_of(new, item, snapshot)
+            if record is not None:
+                record["description"] = saved
             claims.pop(item_id, None)
     new["parent_id"], new["draft_id"] = new["draft_id"], uuid.uuid4().hex
     items = review_items(new, snapshot)
@@ -292,7 +308,8 @@ def compare(versions: list, job) -> dict | None:
 
     try:
         return generate_json("draft_decision", data={
-            "job": job.model_dump(include={"role", "level", "requirements"}),
+            "job": job.model_dump(include={"role", "level", "requirements"},
+                                  exclude=RETRIEVAL_ONLY),
             "drafts": drafts, "remaining_budget": {"improvements": 0},
         }, max_output_tokens=2000, check=check)
     except Exception as error:
@@ -317,3 +334,13 @@ def select_best(versions: list, preferred: str = "") -> dict | None:
                 and not better(best, version)):
             return version
     return best
+
+
+def can_break_tie(versions: list) -> bool:
+    """Whether model comparison could alter the deterministic winner."""
+    best = select_best(versions)
+    if best is None or composite(best["reports"]) is None:
+        return False
+    return any(v is not best and composite(v["reports"]) is not None
+               and abs(composite(v["reports"]) - composite(best["reports"])) < SCORE_MARGIN
+               and not better(best, v) for v in versions)

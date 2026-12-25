@@ -220,12 +220,12 @@ class SkillRegistry:
             visit(doc_id)
         return [self.document(doc_id) for doc_id in ordered]
 
-    def request_for(self, task_id: str) -> str:
+    def request_for(self, task_id: str, skip: frozenset = frozenset()) -> str:
         """The runtime prompts of every skill the task loads."""
         table = self._index()["documents"]
         return "\n".join(
             str(table[doc.id]["prompt"]) for doc in self.documents_for(task_id)
-            if table[doc.id].get("prompt")
+            if table[doc.id].get("prompt") and doc.id not in skip
         )
 
     # ------------------------------------------------------------- all files

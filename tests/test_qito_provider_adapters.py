@@ -93,12 +93,12 @@ def test_gemini_mechanical_task_grows_output_within_model_limit(monkeypatch):
         analyzer, "_get_client",
         lambda: SimpleNamespace(models=SimpleNamespace(generate_content=generate_content)),
     )
-    monkeypatch.setattr(analyzer, "_model", lambda: "test-gemini")
+    monkeypatch.setattr(analyzer, "_model", lambda: "gemini-2.5-flash")
     monkeypatch.setattr(analyzer, "resolve_limits", lambda _: {
         "known": True, "output_limit": 10,
     })
 
-    def config(json_mode, max_output_tokens, level, timeout=0):
+    def config(json_mode, max_output_tokens, level, timeout=0, thinking="off"):
         configs.append((max_output_tokens, level))
         return SimpleNamespace(max_output_tokens=max_output_tokens)
 
@@ -119,7 +119,7 @@ def test_gemini_remembers_mechanical_task_setting_refusal(monkeypatch):
         requests += 1
         levels.append(kwargs["config"].level)
         if requests == 1:
-            raise RuntimeError("INVALID_ARGUMENT")
+            raise RuntimeError("INVALID_ARGUMENT: thinking budget is not supported")
         return SimpleNamespace(
             text="done",
             candidates=[SimpleNamespace(finish_reason="STOP")],
@@ -130,11 +130,11 @@ def test_gemini_remembers_mechanical_task_setting_refusal(monkeypatch):
         analyzer, "_get_client",
         lambda: SimpleNamespace(models=SimpleNamespace(generate_content=generate_content)),
     )
-    monkeypatch.setattr(analyzer, "_model", lambda: "test-gemini")
-    monkeypatch.setattr(analyzer, "_config", lambda j, t, level, timeout=0:
+    monkeypatch.setattr(analyzer, "_model", lambda: "gemini-2.5-flash")
+    monkeypatch.setattr(analyzer, "_config", lambda j, t, level, timeout=0, thinking="off":
                         SimpleNamespace(level=level))
     with diagnostics.task("title_profile"):
         assert analyzer._gemini_analyze("prompt") == "done"
         assert analyzer._gemini_analyze("prompt") == "done"
     assert levels == [0, 1, 1]
-    assert capabilities.learned(("gemini", "", "test-gemini"))["thinking_required"] is True
+    assert capabilities.learned(("gemini", "", "gemini-2.5-flash"))["thinking_required"] is True
