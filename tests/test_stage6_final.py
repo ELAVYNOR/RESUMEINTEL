@@ -397,9 +397,9 @@ def test_vision_follows_the_configured_model(monkeypatch):
 
 def test_meta_payload_carries_the_image_only_when_given():
     settings = {"model": "m", "reasoning": "", "json_mode": False}
-    plain = meta_client._build_payload(settings, "p", 10, True, False, "max_tokens")
+    plain = meta_client._build_payload(settings, "p", 10, True, set(), "max_tokens")
     assert plain["messages"][0]["content"] == "p"
-    seen = meta_client._build_payload(settings, "p", 10, True, False, "max_tokens", b"png")
+    seen = meta_client._build_payload(settings, "p", 10, True, set(), "max_tokens", b"png")
     assert seen["messages"][0]["content"][1]["image_url"]["url"].startswith("data:image/png")
 
 

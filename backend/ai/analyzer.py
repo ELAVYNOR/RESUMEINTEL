@@ -19,9 +19,9 @@ from fastapi import HTTPException
 from backend.ai import budget, diagnostics, progress
 from backend.ai.openrouter_client import openrouter_generate
 from backend.ai.meta_client import meta_available, meta_generate, meta_settings
-from backend.qito import capabilities
+from backend.qito import capabilities, reasoning, scheduler
 from backend.qito.adapters.hooks import resolve_limits
-from backend.qito.errors import ProviderError, TruncationError, classify
+from backend.qito.errors import Failure, ProviderError, TruncationError, classify, record_attempt
 from backend.qito.timing import measure
 from backend.security.request_keys import key_for
 from backend.security.config import is_production
@@ -76,14 +76,17 @@ def _model() -> str:
     return model
 
 
-def _config(json_mode: bool, max_output_tokens: int, level: int, timeout: float = 0):
+def _config(json_mode: bool, max_output_tokens: int, level: int, timeout: float = 0,
+            thinking: str = "off"):
     kwargs = {
         "temperature": 0.2,
         "max_output_tokens": max_output_tokens,
     }
     if json_mode and level <= 1:
         kwargs["response_mime_type"] = "application/json"
-    if level == 0:
+    if level == 0 and thinking == "low":
+        kwargs["thinking_config"] = types.ThinkingConfig(thinking_level="low")
+    elif level == 0:
         kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
     if timeout:
         kwargs["http_options"] = types.HttpOptions(timeout=int(timeout * 1000))
@@ -92,21 +95,7 @@ def _config(json_mode: bool, max_output_tokens: int, level: int, timeout: float 
 
 def _is_temporary(message: str) -> bool:
     upper = message.upper()
-    return bool(re.search(r"\b(500|502|503|504|429)\b|UNAVAILABLE|RESOURCE_EXHAUSTED|DEADLINE", upper))
-
-
-def _is_bad_argument(message: str) -> bool:
-    # Gemini's 400 is vague ("Request contains an invalid argument") and
-    # usually means an unsupported request setting (thinking config,
-    # response_mime_type). Retry simpler, but only for THIS call — an
-    # invalid API key must fail fast instead of retrying.
-    upper = message.upper()
-    if "API_KEY_INVALID" in upper or "API KEY" in upper:
-        return False
-    return "INVALID_ARGUMENT" in upper
-
-
-MECHANICAL_TASKS = {"title_profile"}
+    return bool(re.search(r"\b(500|502|503|504)\b|UNAVAILABLE|DEADLINE", upper))
 _GEMINI_GROWTHS = 5
 
 
@@ -144,11 +133,14 @@ def _gemini_analyze(
     # Compatibility level is per-call, never process-global: one user's bad
     # key must not downgrade every other user's requests.
     capability_key = ("gemini", "", model)
-    light = (
-        diagnostics.current_task() in MECHANICAL_TASKS
-        and not capabilities.learned(capability_key).get("thinking_required")
-    )
+    thinking = reasoning.gemini_thinking(diagnostics.current_task(), model)
+    light = bool(thinking) and not capabilities.learned(capability_key).get("thinking_required")
     level = 0 if light else 1
+    if level == 1 and capabilities.learned(capability_key).get("mime_refused"):
+        level = 2
+    account = key_for("gemini")[0] if is_production() else os.getenv("GOOGLE_API_KEY", "")
+    gate = scheduler.gate(*capability_key, api_key=account)
+    attempts = 0
     growths = 0
     contents = prompt
     if image:
@@ -157,36 +149,55 @@ def _gemini_analyze(
     while True:
         progress.check()
         try:
-            from backend.qito.live_trace import dispatch
-            dispatch()
-            with measure("provider_dispatch"):
-                response = client.models.generate_content(
-                    model=model,
-                    contents=contents,
-                    config=_config(json_mode, max_output_tokens, level,
-                                   budget.call_timeout(_timeout_seconds())),
-                )
+            attempts += 1
+            extra = {"thinking": thinking} if thinking == "low" and level == 0 else {}
+            with gate.slot():
+                from backend.qito.live_trace import dispatch
+                dispatch()
+                with measure("provider_dispatch"):
+                    response = client.models.generate_content(
+                        model=model,
+                        contents=contents,
+                        config=_config(json_mode, max_output_tokens, level,
+                                       budget.call_timeout(_timeout_seconds()), **extra),
+                    )
+            gate.succeeded()
         except Exception as error:
             message = str(error)
-            if growths and _is_bad_argument(message):
+            status = _status_of(error)
+            if status is None and "INVALID_ARGUMENT" in message.upper():
+                status = 400
+            sent = []
+            if level == 0:
+                sent.append("thinking_config")
+            if json_mode and level <= 1:
+                sent.append("response_mime_type")
+            failure = classify(status, message, max_wait=_timeout_seconds(), sent=sent)
+            if status is None and _is_temporary(message):
+                failure = Failure("transient", True)
+            record_attempt("gemini", model, attempts, failure, status)
+            if growths and failure.kind in ("invalid_request", "unsupported_parameter"):
                 raise TruncationError(
                     "Gemini output was truncated and a larger allowance was refused"
                 ) from error
-            if _is_bad_argument(message) and level < 2:
-                level += 1
+            if failure.parameter:
+                level = 1 if failure.parameter == "thinking_config" else 2
+                if level == 2:
+                    capabilities.remember(capability_key, mime_refused=True)
                 budget.reserve(diagnostics.current_task())
-                log.warning("model rejected a setting (level %d), retrying simpler", level - 1)
+                log.warning("model refused %s, retrying without it", failure.parameter)
                 continue
-            status = _status_of(error)
-            failure = classify(status, message)
-            temporary = failure.kind == "transient" if status else _is_temporary(message)
+            if failure.kind.startswith("rate_limit"):
+                gate.throttled(failure.retry_after if failure.retryable else None)
+            temporary = failure.retryable
+            wait = (failure.retry_after if failure.retry_after is not None
+                    else temporary_retries + 1)
             if (temporary and temporary_retries < 2
-                    and "429" not in message and "RESOURCE_EXHAUSTED" not in message.upper()
                     and budget.remaining_seconds() > temporary_retries + 1):
                 temporary_retries += 1
                 budget.reserve(diagnostics.current_task())
                 log.warning("gemini temporary error, retry in %ss", temporary_retries)
-                budget.retry_sleep(temporary_retries)
+                budget.retry_sleep(wait)
                 continue
             raise ProviderError(f"Gemini API Error: {message}",
                                 "transient" if temporary else failure.kind, status) from error

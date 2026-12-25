@@ -10,16 +10,25 @@ _catalog: dict = {}
 _fetching: set = set()
 _refreshed: dict = {}
 CATALOG_TTL = 3600
+CATALOG_RETRY = 60
+LEARNED_TTL = 3600
+_failed: dict = {}
 
 
 def learned(key: tuple) -> dict:
+    now = time.monotonic()
     with _lock:
-        return dict(_learned.get(key, {}))
+        entry = _learned.get(key, {})
+        for name in [name for name, (_, at) in entry.items() if now - at > LEARNED_TTL]:
+            del entry[name]
+        return {name: value for name, (value, _) in entry.items()}
 
 
 def remember(key: tuple, **values) -> None:
+    now = time.monotonic()
     with _lock:
-        _learned.setdefault(key, {}).update(values)
+        _learned.setdefault(key, {}).update({name: (value, now)
+                                             for name, value in values.items()})
 
 
 def reset() -> None:
@@ -28,6 +37,7 @@ def reset() -> None:
         _catalog.clear()
         _fetching.clear()
         _refreshed.clear()
+        _failed.clear()
 
 
 def _positive(value):
@@ -42,7 +52,15 @@ def parse_catalog(data: dict) -> dict:
             continue
         supported = row.get("supported_parameters")
         top = row.get("top_provider") if isinstance(row.get("top_provider"), dict) else {}
+        reasoning = row.get("reasoning") if isinstance(row.get("reasoning"), dict) else None
+        efforts = None
+        if reasoning is not None and "supported_efforts" in reasoning:
+            listed = reasoning["supported_efforts"]
+            efforts = tuple(map(str, listed)) if isinstance(listed, list) else None
+        elif reasoning is not None:
+            efforts = ()
         result[row["id"]] = {
+            "efforts": efforts,
             "supported": frozenset(map(str, supported)) if isinstance(supported, list) else None,
             "max_output": _positive(top.get("max_completion_tokens")),
             "context": _positive(row.get("context_length")),
@@ -57,8 +75,15 @@ def fetch_openrouter(base: str, transport=None) -> bool:
         response.raise_for_status()
         catalog = parse_catalog(response.json())
     except (httpx.HTTPError, ValueError):
+        with _lock:
+            _failed[base] = time.monotonic()
         return False
     with _lock:
+        previous = _catalog.get(base, {})
+        for key in [key for key in _learned if key[:2] == ("openrouter", base)]:
+            if key[2] in previous and previous[key[2]] != catalog.get(key[2]):
+                del _learned[key]
+        _failed.pop(base, None)
         _catalog[base] = catalog
         _refreshed[base] = time.monotonic()
     return True
@@ -68,6 +93,8 @@ def prefetch_openrouter(base: str) -> None:
     """Fetch metadata in the background so requests never wait for the catalog."""
     with _lock:
         if base in _fetching or (
+            base in _failed and time.monotonic() - _failed[base] < CATALOG_RETRY
+        ) or (
             base in _catalog and time.monotonic() - _refreshed.get(base, 0) < CATALOG_TTL
         ):
             return

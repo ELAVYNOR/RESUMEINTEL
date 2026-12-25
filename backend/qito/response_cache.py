@@ -5,7 +5,7 @@ import json
 import threading
 from collections import OrderedDict
 
-VALIDATOR_VERSION = "1"
+VALIDATOR_VERSION = "2"
 
 
 class ResponseCache:
@@ -51,9 +51,12 @@ class ResponseCache:
                     self._items.move_to_end(key)
                     return copy.deepcopy(self._items[key]), True
                 flight = self._flights.get(key)
-                leader = flight is None
-                if leader:
-                    flight = self._flights[key] = threading.Event()
+                if flight is None:
+                    flight = threading.Event()
+                    self._flights[key] = flight
+                    leader = True
+                else:
+                    leader = False
             if not leader:
                 while not flight.wait(0.05):
                     check()
@@ -69,9 +72,9 @@ class ResponseCache:
                 flight.set()
 
 
-def request_key(prompt, provider, model, tokens, *, task="", schema=None, settings=()):
+def request_key(prompt, provider, model, tokens, *, task="", schema=None, settings=(), scope=()):
     schema_hash = ""
     if schema is not None:
         schema_hash = hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest()
     return (provider, model, tokens, hashlib.sha256(prompt.encode()).hexdigest(),
-            task, schema_hash, VALIDATOR_VERSION, tuple(settings))
+            task, schema_hash, VALIDATOR_VERSION, tuple(settings), tuple(scope))

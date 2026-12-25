@@ -7,7 +7,7 @@ import logging
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from typing import Any, TypedDict
 
 import chromadb
@@ -29,12 +29,15 @@ from backend.ai.summary_generator import fallback_summary
 from backend.ai.versioning import generation_stamp
 from backend.resume.skill_selector import add_confirmed, norm
 from backend.resume.tailor import _newest_first, display_title
+from backend.qito import scheduler
+from backend.qito.errors import TruncationError
 from backend.qito.timing import measure
 from backend.storage import docstore
 
 CACHE_SIZE = 16
 MAX_DRAFTS = 2
 HINTS_PER_REQUIREMENT = 4
+NEIGHBOURS = 6
 _cache: dict[tuple, dict] = {}
 _cache_lock = threading.Lock()
 
@@ -79,14 +82,13 @@ def retrieve_evidence(job, snapshot, top_k: int = HINTS_PER_REQUIREMENT) -> dict
     collection = _get_rag_collection(snapshot)
     if collection.count() == 0:
         return {}
-    hints = {}
-    for requirement in job.requirements:
-        results = collection.query(
-            query_texts=[" ; ".join([requirement.text, *requirement.queries])],
-            n_results=min(top_k, collection.count()),
-        )
-        hints[requirement.id] = results["ids"][0]
-    return hints
+    if not job.requirements:
+        return {}
+    results = collection.query(
+        query_texts=[" ; ".join([r.text, *r.queries]) for r in job.requirements],
+        n_results=min(top_k, collection.count()),
+    )
+    return {r.id: ids for r, ids in zip(job.requirements, results["ids"])}
 
 
 def exact_hints(job, snapshot) -> dict[str, list[str]]:
@@ -97,10 +99,31 @@ def exact_hints(job, snapshot) -> dict[str, list[str]]:
     }
 
 
+def related_evidence(snapshot, texts: list, top_k: int = NEIGHBOURS) -> set:
+    """IDs closest in meaning to any of the texts, from the existing index."""
+    collection = _get_rag_collection(snapshot)
+    if not texts:
+        return set()
+    count = collection.count()
+    if not count:
+        raise RuntimeError("empty semantic index")
+    results = collection.query(query_texts=texts, n_results=min(top_k, count))
+    rows = results.get("ids")
+    if not isinstance(rows, list) or len(rows) != len(texts) or any(not row for row in rows):
+        raise RuntimeError("incomplete semantic retrieval")
+    return {item for ids in rows for item in ids}
+
+
+def _no_index(texts):
+    raise RuntimeError("semantic index unavailable")
+
+
 class ResumeGraphState(TypedDict, total=False):
     job_description: str
     profile_type: str
     snapshot: Any
+    index: Any
+    semantic_index: bool
     job: Any
     analysis: dict[str, Any]
     hints: dict[str, list[str]]
@@ -149,13 +172,9 @@ def _timed(state, name: str, started: float) -> dict:
 def _node_analyze_jd(state: ResumeGraphState) -> dict:
     t0 = time.perf_counter()
     snapshot = build_snapshot(state["profile_type"])
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        index = pool.submit(with_context(_get_rag_collection), snapshot)
-        job, extra = analyze_job(state["job_description"], state["profile_type"])
-    if index.exception() is not None:
-        logging.getLogger("resumeai.rag").warning(
-            "Index prewarm failed (%s)", type(index.exception()).__name__)
-    return {"snapshot": snapshot, "job": job, "analysis": to_legacy_analysis(job, extra),
+    index = scheduler.submit(lambda: _get_rag_collection(snapshot))
+    job, extra = analyze_job(state["job_description"], state["profile_type"])
+    return {"snapshot": snapshot, "index": index, "job": job, "analysis": to_legacy_analysis(job, extra),
             "telemetry": _timed(state, "analysis_ms", t0)}
 
 
@@ -163,25 +182,37 @@ def _node_rag_retrieve(state: ResumeGraphState) -> dict:
     t0 = time.perf_counter()
     job, snapshot = state["job"], state["snapshot"]
     hints = exact_hints(job, snapshot)
+    semantic = True
+    index = state.get("index")
+    if index is not None:
+        try:
+            scheduler.join(index)
+        except Exception as error:
+            logging.getLogger("resumeai.rag").warning(
+                "Index prewarm failed (%s)", type(error).__name__)
     try:
         with measure("retrieval"):
             found = retrieve_evidence(job, snapshot)
         for requirement_id, ids in found.items():
             hints[requirement_id] = list(dict.fromkeys(hints.get(requirement_id, []) + ids))
     except Exception as error:  # the search model cannot load: exact matching still works
+        semantic = False
         logging.getLogger("resumeai.rag").exception("Evidence retrieval failed")
         diagnostics.fallback("evidence_retrieval", f"exact matching only ({type(error).__name__})")
     diagnostics.note("retrieval", {
         "records": len(snapshot.contract.evidence),
         "hits": {key: len(value) for key, value in hints.items()},
     })
-    return {"hints": hints, "telemetry": _timed(state, "rag_retrieval_ms", t0)}
+    return {"hints": hints, "semantic_index": semantic,
+            "telemetry": _timed(state, "rag_retrieval_ms", t0)}
 
 
 def _node_rank_and_match(state: ResumeGraphState) -> dict:
     t0 = time.perf_counter()
     job, snapshot = state["job"], state["snapshot"]
-    report, extra = semantic_match(job, snapshot, state["hints"])
+    neighbours = (partial(related_evidence, snapshot) if state.get("semantic_index", True)
+                  else _no_index)
+    report, extra = semantic_match(job, snapshot, state["hints"], neighbours=neighbours)
     skill_match = legacy_skill_match(job, report, snapshot, extra.get("recommendations", []))
     ranked = rank_entities("project", job, report, snapshot)
     diagnostics.note("ranking", {"projects": [{"id": r["id"], "score": r["score"]} for r in ranked]})
@@ -202,6 +233,8 @@ def _node_strategy(state: ResumeGraphState) -> dict:
         allow_confirmed(snapshot, confirmed)
         plan["skills"] = add_confirmed(plan["skills"], confirmed)
         diagnostics.note("confirmed_skills", {"count": len(confirmed)})
+    plan["matched_evidence"] = sorted({i for match in report.matches
+                                       for i in match.evidence_ids})
     by_id = {r["id"]: r for r in ranked}
     ranking = {
         "ranked_projects": ranked,
@@ -221,13 +254,16 @@ def _node_generate_content(state: ResumeGraphState) -> dict:
     """Ask for everything that has not yet passed the checks."""
     t0 = time.perf_counter()
     errors = list(state.get("draft_errors", []))
+    writing = state["writing"]
     try:
-        answer = resume_writer.write(state["job"], state["snapshot"], state["plan"], state["writing"])
+        answer = resume_writer.write(state["job"], state["snapshot"], state["plan"], writing)
     except (ContractError, RuntimeError, ValueError) as error:
+        if isinstance(error, (ContractError, TruncationError)):
+            writing = {**writing, "split": True}
         diagnostics.validation_failure("resume_draft", [type(error).__name__])
         errors.append(type(error).__name__)
         answer = {}
-    return {"answer": answer, "draft_errors": errors,
+    return {"answer": answer, "draft_errors": errors, "writing": writing,
             "revision_count": state["revision_count"] + 1,
             "telemetry": _timed(state, "generation_ms", t0)}
 
@@ -388,7 +424,8 @@ def _node_decide(state: ResumeGraphState) -> dict:
     t0 = time.perf_counter()
     snapshot, versions = state["snapshot"], state["versions"]
     verified = [v for v in versions if not reviewers.blockers(v["reports"])]
-    decision = improver.compare(verified, state["job"]) if len(verified) > 1 else None
+    decision = (improver.compare(verified, state["job"])
+                if improver.can_break_tie(verified) else None)
     best = improver.select_best(versions, (decision or {}).get("preferred_draft_id", ""))
 
     if best is None:            # no factually acceptable draft: restore saved wording

@@ -144,12 +144,14 @@ def test_metadata_omits_unsupported_settings_and_clamps(monkeypatch):
 
 
 def test_refused_setting_is_remembered(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_REASONING_EFFORT", "low")
     bodies = []
 
     def handler(request):
         body = json.loads(request.content)
         bodies.append(body)
-        return httpx.Response(400) if "reasoning" in body else _ok()
+        refusal = {"error": {"message": "Unsupported parameter: 'reasoning'"}}
+        return httpx.Response(400, json=refusal) if "reasoning" in body else _ok()
 
     _use(monkeypatch, handler)
     router.openrouter_generate("p")

@@ -1,12 +1,12 @@
 # FILE: backend/ai/project_ranker.py
 import json
-from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from backend.ai import diagnostics
-from backend.ai.analyzer import with_context
 from backend.ai.llm import generate_json
+from backend.qito import scheduler
 from backend.ai.keyword_guard import has_word
 from backend.ai.matcher import MATCH_STRENGTH, PRIORITY_WEIGHT
 from backend.storage import docstore
@@ -190,7 +190,7 @@ def score_project(
 
     prompt = PROJECT_RANK_PROMPT.format(
         job_description=job_description,
-        project=json.dumps(project, indent=2)
+        project=json.dumps(project, ensure_ascii=False, separators=(",", ":"))
     )
 
     result = generate_json("project_score", prompt, max_output_tokens=1200)
@@ -239,16 +239,15 @@ def rank_projects(
     failures: list[Exception] = []
 
     if projects:
-        with ThreadPoolExecutor(max_workers=min(3, len(projects))) as pool:
-            futures = [
-                pool.submit(with_context(score_project), job_description, project)
-                for project in projects
-            ]
+        outcomes = scheduler.run_all({
+            str(n): partial(score_project, job_description, project)
+            for n, project in enumerate(projects)})
 
-        for project, future in zip(projects, futures):
-            try:
-                result = future.result()
-            except Exception as error:
+        for project, outcome in zip(projects, outcomes.values()):
+            if outcome.error is None:
+                result = outcome.value
+            else:
+                error = outcome.error
                 failures.append(error)
                 diagnostics.fallback(
                     "project_ranking", f"keyword score used ({type(error).__name__})"

@@ -5,6 +5,7 @@ import time
 from .resume_context import optimize_prompt
 from .live_trace import scope
 from .timing import measure
+from . import scheduler
 
 log = logging.getLogger(__name__)
 
@@ -30,10 +31,13 @@ def execute(prompt, *, json_mode=False, max_output_tokens=1200, image=None,
                     "estimated_original_input_tokens": optimization.original_tokens,
                     "estimated_optimized_input_tokens": optimization.optimized_tokens,
                     "changed": optimization.changed,
+                    "strategy": optimization.strategy,
+                    "family": optimization.family,
                 })
             more = {"image": image} if image else {}
             with scope(name, diagnostics.current_task(), optimization, image):
-                text = run_provider(name, prompt, json_mode, max_output_tokens, **more)
+                text = scheduler.abandonable(
+                    lambda: run_provider(name, prompt, json_mode, max_output_tokens, **more))
         except Exception as error:
             diagnostics.model_error(name, error)
             raise

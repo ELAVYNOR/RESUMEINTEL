@@ -6,7 +6,9 @@ export type RunEvent = {
   run_id: string;
   sequence: number;
   stage: string;
-  state: "active" | "done" | "failed";
+  state: "queued" | "active" | "done" | "failed" | "cancelled";
+  task_id?: string;
+  attempt?: number;
   revision: number;
   timestamp: number;
   message: string;
@@ -23,12 +25,14 @@ export type RunStatus =
   | "failed";
 
 export type QitoTrace = {
-  kind: "dispatch" | "usage" | "cache_hit" | "semantic_pass" | "semantic_fallback"; provider: string; task?: string;
+  kind: "dispatch" | "usage" | "cache_hit" | "semantic_pass" | "semantic_fallback" | "retry" | "failure";
+  provider: string; attempt?: number; status?: number | null; kind_of_failure?: string; task?: string;
   before?: number; after?: number; input?: number | null; output?: number | null;
   total?: number | null; reasoning?: number | null; model?: string | null;
   timestamp: number;
 };
 export type QitoMetrics = {
+  retries?: number; failures?: number;
   cache_hits?: number; semantic_passes?: number; semantic_fallbacks?: number;
   dispatches: number; before: number; after: number; input: number; output: number;
   total?: number; total_reports?: number; reasoning?: number; reasoning_reports?: number;

@@ -423,16 +423,13 @@ def match_skills(job_requirements: dict) -> dict:
 
     prompt = SKILL_MATCH_PROMPT.format(
         resume_skills=json.dumps(
-            resume_skills,
-            indent=2
+            resume_skills, ensure_ascii=False, separators=(",", ":")
         ),
         resume_projects=json.dumps(
-            resume_projects,
-            indent=2
+            resume_projects, ensure_ascii=False, separators=(",", ":")
         ),
         job_skills=json.dumps(
-            job_requirements,
-            indent=2
+            job_requirements, ensure_ascii=False, separators=(",", ":")
         )
     )
 
@@ -497,7 +494,7 @@ def mentions(record, names: list[str]) -> bool:
     return any(has_word(text, name) for name in names)
 
 
-def semantic_match(job, snapshot, hints: dict):
+def semantic_match(job, snapshot, hints: dict, neighbours=None):
     """Match requirements to evidence IDs and return a validated report."""
     requirements = {requirement.id: requirement for requirement in job.requirements}
     records = {evidence.id: evidence for evidence in snapshot.contract.evidence}
@@ -530,7 +527,9 @@ def semantic_match(job, snapshot, hints: dict):
         from backend.ai import progress
         from backend.qito.semantic_context import complete_direct, shortlist
 
-        reduced = shortlist(data) if os.getenv("QITO_SEMANTIC_FILTER", "0") == "1" else None
+        related = {item.id: (item.entity_id, item.technologies) for item in records.values()}
+        reduced = (shortlist(data, related, neighbours)
+                   if os.getenv("QITO_SEMANTIC_FILTER", "0") == "1" else None)
         answer = None
         if reduced is not None:
             progress.metric({"kind": "semantic_pass", "provider": "qito", "task": "evidence_matching"})

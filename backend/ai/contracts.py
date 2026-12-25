@@ -9,6 +9,8 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 SCHEMA_VERSION = "1.0"
+# Search aids are used for retrieval only; do not burden writers or reviewers with them.
+RETRIEVAL_ONLY = {"requirements": {"__all__": {"queries", "source_types"}}}
 
 Status = Literal["optimized", "partial", "fallback", "failed", "canceled"]
 

@@ -11,7 +11,8 @@ SETTINGS = ("QITO_SEMANTIC_FILTER", "QITO_RESUME_OPTIMIZE", "QITO_RESPONSE_CACHE
             "LLM_FALLBACK", "LLM_REPAIR_ATTEMPTS", "META_REASONING_EFFORT",
             "META_JSON_MODE", "META_API_BASE", "RESUME_MAX_IMPROVEMENTS",
             "RESUME_TARGET_SCORE", "RESUME_TIME_BUDGET_SECONDS",
-            "RESUME_MAX_MODEL_CALLS", "RESUME_MAX_TOKENS")
+            "RESUME_MAX_MODEL_CALLS", "RESUME_MAX_TOKENS", "OPENROUTER_REASONING_EFFORT",
+            "OPENROUTER_JSON_MODE", "LLM_VISION", "LLM_VISION_MODELS")
 
 
 def generation_stamp() -> tuple:
@@ -20,7 +21,7 @@ def generation_stamp() -> tuple:
     return (
         provider,
         provider_status()[provider]["model"],
-        tuple(os.getenv(name, "") for name in SETTINGS),
+        tuple(os.getenv(name) for name in SETTINGS),
         registry.fingerprint(),
         SCHEMA_VERSION,
         RUBRIC_VERSION,

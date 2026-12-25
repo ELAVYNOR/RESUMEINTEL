@@ -3,6 +3,7 @@
 import contextvars
 
 _sink: contextvars.ContextVar = contextvars.ContextVar("progress_sink", default=None)
+_lane: contextvars.ContextVar[str] = contextvars.ContextVar("progress_lane", default="")
 
 
 class Canceled(BaseException):
@@ -19,17 +20,33 @@ def check() -> None:
         raise Canceled()
 
 
+def cancellable() -> bool:
+    return _sink.get() is not None
+
+
+def seal() -> None:
+    """Commit a verified result; later cancellation cannot undo the result."""
+    run = _sink.get()
+    if run is not None and not run.seal():
+        raise Canceled()
+
+
+def enter_lane(name: str) -> None:
+    parent = _lane.get()
+    _lane.set(f"{parent}/{name}" if parent else name)
+
+
 def emit(stage: str, state: str = "active", revision: int = 0, message: str = "") -> None:
     check()
     run = _sink.get()
     if run is not None:
-        run.add(stage, state, revision, message)
+        run.add(stage, state, revision, message, _lane.get())
 
 
 def metric(detail: dict) -> None:
     run = _sink.get()
     if run is not None:
-        run.add_metric(detail)
+        run.add_metric({**detail, **({"lane": _lane.get()} if _lane.get() else {})})
 
 
 def response_cache():

@@ -6,15 +6,15 @@ another review or the writer's own opinion. Python calculates every total.
 """
 import hashlib
 import json
-from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 
 from backend.ai import diagnostics, progress
-from backend.ai.analyzer import with_context
 from backend.ai.ats_score import RUBRIC_VERSION, weighted_score
-from backend.ai.contracts import Finding, ReviewReport
+from backend.ai.contracts import RETRIEVAL_ONLY, Finding, ReviewReport
 from backend.ai.json_contract import ContractError
 from backend.ai.keyword_guard import has_word
 from backend.ai.llm import generate_json
+from backend.qito import scheduler
 from backend.ai.matcher import MATCH_STRENGTH, names_of
 from backend.resume.recruiter_check import presentation_findings
 from backend.resume.validator import check_draft
@@ -93,7 +93,7 @@ def view_of(draft: dict, job, snapshot, items: list) -> dict:
 
     return {
         "job": job.model_dump(include={"role", "level", "domain", "requirements",
-                                       "responsibilities"}),
+                                       "responsibilities"}, exclude=RETRIEVAL_ONLY),
         "items": [{k: i[k] for k in ("item_id", "section", "text", "evidence_ids")}
                   for i in items],
         "records": {name: facts(draft[name]) for name in
@@ -186,11 +186,16 @@ def _ask(task: str, data: dict, check):
 
 
 def evidence_hash(snapshot) -> str:
-    """Identify the evidence a review was made against."""
-    records = sorted((e.id, e.text) for e in snapshot.contract.evidence)
-    return hashlib.sha256(
-        json.dumps(records, ensure_ascii=False).encode("utf-8")
-    ).hexdigest()
+    """Identify everything about the evidence that a review was made against."""
+    contract = snapshot.contract
+    records = sorted(
+        (e.model_dump(mode="json") if hasattr(e, "model_dump") else dict(vars(e))
+         for e in contract.evidence), key=lambda row: str(row["id"]))
+    scope = {name: getattr(contract, name, None)
+             for name in ("user_scope", "profile_type", "preferences")}
+    return hashlib.sha256(json.dumps(
+        [records, scope], ensure_ascii=False, sort_keys=True, default=str
+    ).encode("utf-8")).hexdigest()
 
 
 def review_draft(draft: dict, job, report, snapshot, analysis: dict) -> dict:
@@ -203,10 +208,15 @@ def review_draft(draft: dict, job, report, snapshot, analysis: dict) -> dict:
     check = _checker(known_ids(draft, items), snapshot.evidence_ids())
 
     tasks = {"evidence": "draft_audit", **SCORERS}
-    with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
-        waiting = {name: pool.submit(with_context(_ask), task, data, check)
-                   for name, task in tasks.items()}
-        answers = {name: future.result() for name, future in waiting.items()}
+    outcomes = scheduler.run_all(
+        {name: partial(_ask, task, data, check) for name, task in tasks.items()},
+        stages=tasks)
+    for name, outcome in outcomes.items():
+        if not outcome.ok:
+            diagnostics.partial(tasks[name],
+                                f"review unavailable ({type(outcome.error).__name__})")
+            progress.emit(tasks[name], "failed")
+    answers = {name: outcome.value for name, outcome in outcomes.items()}
 
     audit = answers["evidence"]
     text_of = {i["item_id"]: i["text"].rstrip(" .").casefold() for i in items}

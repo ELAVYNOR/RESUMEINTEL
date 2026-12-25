@@ -112,6 +112,20 @@ def usage(provider: str, input_tokens, output_tokens, **details) -> None:
                    "total": total, "reasoning": reasoning, "model": model})
 
 
+def chat_usage(provider: str, data, *, required: bool = False) -> None:
+    """Record an OpenAI-style usage object without trusting its shape or counts."""
+    body = data if isinstance(data, dict) else {}
+    found = body.get("usage")
+    if required and not isinstance(found, dict):
+        return
+    found = found if isinstance(found, dict) else {}
+    details = found.get("completion_tokens_details")
+    details = details if isinstance(details, dict) else {}
+    usage(provider, found.get("prompt_tokens"), found.get("completion_tokens"),
+          total=found.get("total_tokens"), reasoning=details.get("reasoning_tokens"),
+          model=body.get("model"))
+
+
 def timing(stage_name: str, ms: float) -> None:
     """Summed task durations; parallel work may exceed elapsed wall-clock time."""
     current = _run.get()

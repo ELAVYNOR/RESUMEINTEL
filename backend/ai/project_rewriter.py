@@ -1,11 +1,11 @@
 # FILE: backend/ai/project_rewriter.py
 import json
-from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 
 from backend.ai import diagnostics
-from backend.ai.analyzer import with_context
 from backend.ai.llm import generate_json
+from backend.qito import scheduler
 from backend.storage import docstore
 from backend.ai.keyword_guard import (
     MAX_BULLETS,
@@ -96,7 +96,7 @@ def rewrite_project(
         keywords=", ".join(usable_keywords(project, analysis)) or "(none)",
         critique_block=critique_block,
         job_description=job_description,
-        project=json.dumps(project_data, indent=1, ensure_ascii=False),
+        project=json.dumps(project_data, ensure_ascii=False, separators=(",", ":")),
     )
     result = generate_json("project_rewrite", prompt, max_output_tokens=700)
     return [value.strip() for value in result["highlights"] if value.strip()]
@@ -113,24 +113,18 @@ def draft_projects(
     drafts, errors = {}, {}
     if not projects:
         return drafts, errors
-    with ThreadPoolExecutor(max_workers=len(projects)) as pool:
-        futures = {
-            project["title"]: pool.submit(
-                with_context(rewrite_project),
-                job_description,
-                project,
-                analysis,
-                evidence_map.get(project["title"], []),
-                critiques.get(project["title"], []),
-            )
-            for project in projects
-        }
-        for title, future in futures.items():
-            try:
-                drafts[title] = future.result()
-            except (RuntimeError, ValueError) as err:
-                diagnostics.validation_failure("project_draft", [type(err).__name__])
-                errors[title] = [f"JSON parse/API error: {err}"]
+    outcomes = scheduler.run_all({
+        str(n): partial(rewrite_project, job_description, project, analysis,
+                        evidence_map.get(project["title"], []),
+                        critiques.get(project["title"], []))
+        for n, project in enumerate(projects)})
+    for project, outcome in zip(projects, outcomes.values()):
+        title = project["title"]
+        if outcome.error is None:
+            drafts[title] = outcome.value
+        else:
+            diagnostics.validation_failure("project_draft", [type(outcome.error).__name__])
+            errors[title] = [f"JSON parse/API error: {outcome.error}"]
     return drafts, errors
 
 

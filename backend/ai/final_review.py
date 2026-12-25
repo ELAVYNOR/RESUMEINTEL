@@ -12,24 +12,26 @@ import os
 import re
 import shutil
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Set as AbstractSet
 from functools import partial
 from pathlib import Path
 
 from backend.ai import budget, compare, diagnostics, improver, progress, reviewers
-from backend.ai.analyzer import (
-    active_provider, provider_status, supports_vision, with_context)
+from backend.ai.analyzer import active_provider, provider_status, supports_vision
 from backend.ai.ats_score import RUBRIC_VERSION
-from backend.ai.contracts import JobAnalysis, MatchReport
+from backend.ai.contracts import RETRIEVAL_ONLY, JobAnalysis, MatchReport
 from backend.ai.json_contract import ContractError
 from backend.ai.keyword_guard import has_word
-from backend.ai.llm import generate_json
+from backend.ai.llm import _settings, generate_json
 from backend.ai.matcher import names_of
 from backend.ai.resume_optimizer import allow_confirmed
 from backend.ai.skill_registry import registry
 from backend.ai.snapshot import build_snapshot
 from backend.data.personal_loader import load_personal_data
 from backend.generator import page_image, pdf_verify
+from backend.qito import scheduler
+from backend.qito.response_cache import VALIDATOR_VERSION
+from backend.storage import docstore
 
 PRIVATE = page_image.PRIVATE
 MAX_LAYOUT_LEVEL = 2
@@ -56,6 +58,7 @@ def fingerprint(value) -> str:
     text = json.dumps({
         "content": value, "rubric": RUBRIC_VERSION, "skills": registry.fingerprint(),
         "provider": provider, "model": provider_status()[provider]["model"],
+        "settings": _settings(provider), "validator": VALIDATOR_VERSION,
     }, sort_keys=True, default=str, ensure_ascii=False)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -73,7 +76,8 @@ def _budget(calls: int) -> bool:
     return budget.available(calls)
 
 
-def _ask(task: str, data: dict, evidence: set = frozenset(), image: bytes | None = None):
+def _ask(task: str, data: dict, evidence: AbstractSet[str] = frozenset(),
+         image: bytes | None = None):
     """One validated review, or None when it is unavailable."""
     if not _budget(1):
         diagnostics.partial(task, budget.exhausted(1))
@@ -118,6 +122,14 @@ def extracted_coverage(job: JobAnalysis, text: str) -> dict:
 
 
 def _materials(context: dict):
+    key = (context["profile_type"], tuple(context["confirmed"]))
+    memo = context.setdefault("_materials", {})
+    if key not in memo:
+        memo[key] = _build_materials(context)
+    return memo[key]
+
+
+def _build_materials(context: dict):
     job = JobAnalysis.model_validate(context["job"])
     report = MatchReport.model_validate(context["report"])
     snapshot = build_snapshot(context["profile_type"])
@@ -202,13 +214,22 @@ def layout_issues(entries: list) -> list:
     return issues
 
 
-def _parallel(jobs: dict) -> dict:
-    """Run independent reviews together, preserving their submission order."""
+def _parallel(jobs: dict, stages: dict | None = None) -> dict:
+    """Run independent reviews; a failed check is unavailable, not a pass."""
     if not jobs:
         return {}
-    with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
-        waiting = {key: pool.submit(with_context(job)) for key, job in jobs.items()}
-        return {key: future.result() for key, future in waiting.items()}
+    labels = {f"{key[0] if isinstance(key, tuple) else key}-{n}": key
+              for n, key in enumerate(jobs)}
+    outcomes = scheduler.run_all(
+        {label: jobs[key] for label, key in labels.items()},
+        stages={label: (stages or {}).get(key) for label, key in labels.items()})
+    result = {}
+    for label, outcome in outcomes.items():
+        if not outcome.ok:
+            diagnostics.partial(label.rsplit("-", 1)[0],
+                                f"review unavailable ({type(outcome.error).__name__})")
+        result[labels[label]] = outcome.value
+    return result
 
 
 def _recheck(draft: dict, job, report, snapshot, analysis: dict) -> dict:
@@ -233,7 +254,10 @@ def _inspect(resume, context: dict, variants: list, seen: dict) -> dict:
     records = _entity_ids(draft, snapshot)
     header = _profile_header()
     fresher = context["profile_type"] != "experienced"
-    base = fingerprint([context["job"], evidence])
+    base = fingerprint([docstore.user_tag(), context["job"], context["report"],
+                        context.get("analysis"), context["profile_type"],
+                        context["confirmed"], context["findings"],
+                        reviewers.evidence_hash(snapshot)])
     vision = supports_vision()
 
     out, corrections, states = [], [], {k: [] for k in
@@ -292,13 +316,20 @@ def _inspect(resume, context: dict, variants: list, seen: dict) -> dict:
                 "records": {name: draft.get(name) or [] for name in
                             ("education", "certifications", "achievements")},
                 "extracted_text": redact(text, header),
-                "job": job.model_dump(include={"role", "level", "requirements"}),
+                "job": job.model_dump(include={"role", "level", "requirements"},
+                                      exclude=RETRIEVAL_ONLY),
                 "evidence": evidence, "layout_checks": checked["checks"],
                 "removed": variant["removed"], "fit_report": fit_report,
                 "prior_findings": context["findings"]}, ids)
         prepared.append((entry, recheck_key, layout_key, final_key))
 
-    seen.update(_parallel(jobs))
+    results = _parallel(
+        jobs, {key: "layout_review" if key[0] == "layout" else "final_review"
+               for key in jobs if key[0] != "recheck"})
+    for key, value in results.items():
+        if key[0] == "layout" and value is None:
+            results[key] = (None, vision)
+    seen.update(results)
 
     # Merge in variant order, independent of which reviewer finishes first.
     for entry, recheck_key, layout_key, final_key in prepared:
@@ -342,6 +373,12 @@ def _inspect(resume, context: dict, variants: list, seen: dict) -> dict:
         if not layout:
             states["content_review"].append("unavailable")
         out.append(entry)
+
+    for key, value in results.items():
+        if (value is None or (key[0] == "layout" and value[0] is None)
+                or (key[0] == "recheck" and
+                    (value["evidence"] != "optimized" or None in value["scores"].values()))):
+            seen.pop(key, None)
 
     checks = {name: _combine(values) for name, values in states.items()}
     title = context.get("title_check") or {}
@@ -521,6 +558,8 @@ def _first_render(render, resume, context: dict, log: list):
                 for name, version in (("before", old), ("after", new))
             })
             before, after = both["before"], both["after"]
+            if before is None or after is None:
+                raise first
             old_ids = _evidence_used({}, old)
             new_ids = _evidence_used({}, new)
             if (old_ids - new_ids or reviewers.blockers(after)

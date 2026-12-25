@@ -39,7 +39,7 @@ from backend.resume.engine import generate_resume
 from backend.resume.highlighter import collect_keywords
 from backend.generator.html_generator import generate_html
 from backend.generator.pdf_generator import generate_pdfs
-from backend.generator.artifacts import publish, user_lock
+from backend.generator.artifacts import discard, prune, publish, user_lock
 from backend.ai import progress
 from backend.ai.final_review import finalize
 from backend.api.runs import build_runs_router
@@ -215,10 +215,16 @@ def run_resume_pipeline(
             variants, verification = finalize(render, resume, result["context"])
             progress.check()                        # never publish a canceled run
             artifact_id, files = publish(variants)
-        for item in verification["variants"]:       # the download is what was reviewed
-            data = files[item["variant"]]["pdf"].read_bytes()
-            if hashlib.sha256(data).hexdigest() != item["sha256"]:
-                raise RuntimeError("Published PDF does not match the reviewed PDF.")
+            try:
+                for item in verification["variants"]:
+                    data = files[item["variant"]]["pdf"].read_bytes()
+                    if hashlib.sha256(data).hexdigest() != item["sha256"]:
+                        raise RuntimeError("Published PDF does not match the reviewed PDF.")
+                progress.seal()
+            except BaseException:
+                discard(artifact_id)
+                raise
+            prune(keep=artifact_id)
 
         verification["artifact_id"] = artifact_id
         html_file, pdf_file = files["resume"]["html"], files["resume"]["pdf"]

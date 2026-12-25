@@ -25,8 +25,9 @@ ROOT_DIR = Path(__file__).resolve().parents[2]       # same rule as analyzer.py
 load_dotenv(ROOT_DIR / ".env")
 
 from backend.ai import budget, diagnostics, progress  # noqa: E402
-from backend.qito import capabilities, transport  # noqa: E402
-from backend.qito.errors import ProviderError, TruncationError, classify  # noqa: E402
+from backend.qito import capabilities, reasoning, scheduler, transport  # noqa: E402
+from backend.qito.errors import (  # noqa: E402
+    Failure, ProviderError, TruncationError, classify, record_attempt)
 from backend.qito.timing import measure  # noqa: E402
 from backend.security.config import is_production  # noqa: E402
 from backend.security.request_keys import key_for  # noqa: E402
@@ -73,7 +74,7 @@ def meta_available() -> bool:
 
 
 def _build_payload(s: dict, prompt: str, max_output_tokens: int,
-                   json_mode: bool, simple: bool, token_key: str,
+                   json_mode: bool, dropped: set, token_key: str,
                    image: bytes | None = None) -> dict:
     content = prompt
     if image:
@@ -86,12 +87,10 @@ def _build_payload(s: dict, prompt: str, max_output_tokens: int,
         "temperature": 0.3,
         token_key: max_output_tokens,
     }
-    if not simple:
-        # Optional extras. Dropped automatically if the API refuses them.
-        if s["reasoning"]:
-            payload["reasoning_effort"] = s["reasoning"]
-        if json_mode and s["json_mode"]:
-            payload["response_format"] = {"type": "json_object"}
+    if s["reasoning"] and "reasoning_effort" not in dropped:
+        payload["reasoning_effort"] = s["reasoning"]
+    if json_mode and s["json_mode"] and "response_format" not in dropped:
+        payload["response_format"] = {"type": "json_object"}
     return payload
 
 
@@ -103,7 +102,8 @@ def _extract_text(data: dict) -> str:
 
     if isinstance(content, list):          # list of parts -> join the text parts
         content = "".join(
-            part.get("text", "") for part in content if isinstance(part, dict)
+            part["text"] for part in content
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
         )
     return str(content or "").strip()
 
@@ -123,10 +123,14 @@ def meta_generate(prompt: str, max_output_tokens: int = 1200, json_mode: bool = 
         "Content-Type": "application/json",
     }
 
+    s["reasoning"] = reasoning.meta_effort(
+        diagnostics.current_task(), s["reasoning"], s["base"] == DEFAULT_BASE)
     capability_key = ("meta", s["base"], s["model"])
     known = capabilities.learned(capability_key)
-    simple = known.get("simple", False)
+    dropped = set(known.get("dropped", ()))
     token_key = known.get("token_key", "max_tokens")
+    gate = scheduler.gate(*capability_key, api_key=s["api_key"])
+    attempts = 0
     adjusted = False
     temporary = 0
     growths = 0
@@ -135,17 +139,23 @@ def meta_generate(prompt: str, max_output_tokens: int = 1200, json_mode: bool = 
     with transport.client(_transport, _timeout()) as client:
         while True:
             progress.check()
-            payload = _build_payload(s, prompt, max_output_tokens, json_mode, simple, token_key,
+            payload = _build_payload(s, prompt, max_output_tokens, json_mode, dropped, token_key,
                                      image)
 
             try:
-                from backend.qito.live_trace import dispatch
-                dispatch()
-                with measure("provider_dispatch"):
-                    response = client.post(url, headers=headers, json=payload,
-                                           timeout=budget.call_timeout(_timeout()))
+                attempts += 1
+                with gate.slot():
+                    from backend.qito.live_trace import dispatch
+                    dispatch()
+                    with measure("provider_dispatch"):
+                        response = client.post(url, headers=headers, json=payload,
+                                               timeout=budget.call_timeout(_timeout()))
             except httpx.HTTPError as e:
-                if temporary < MAX_TEMPORARY_RETRIES and budget.remaining_seconds() > 0:
+                passing = (isinstance(e, httpx.TransportError)
+                           and not isinstance(e, httpx.UnsupportedProtocol))
+                record_attempt("meta", s["model"], attempts, Failure("network", passing), None)
+                if (passing and temporary < MAX_TEMPORARY_RETRIES
+                        and budget.remaining_seconds() > 0):
                     temporary += 1
                     budget.reserve(diagnostics.current_task())
                     budget.retry_sleep(temporary)
@@ -156,23 +166,26 @@ def meta_generate(prompt: str, max_output_tokens: int = 1200, json_mode: bool = 
             code = response.status_code
 
             if code == 200:
+                gate.succeeded()
                 with measure("response_parsing"):
                     try:
                         data = response.json()
                     except ValueError as e:
                         raise ProviderError("Meta API returned invalid JSON",
                                             "invalid_json", code) from e
+                    diagnostics.chat_usage("meta", data)
+                    upstream = data.get("error") if isinstance(data, dict) else None
+                    if upstream and not data.get("choices"):
+                        status = upstream.get("code") if isinstance(upstream, dict) else None
+                        kind = classify(status if type(status) is int else None,
+                                        response.text).kind
+                        raise ProviderError("Meta API reported an upstream error",
+                                            kind, status if type(status) is int else code)
                     text = _extract_text(data)
                 finish = (data.get("choices") or [{}])[0].get("finish_reason")
-                usage = data.get("usage") or {}
-                diagnostics.usage(
-                    "meta", usage.get("prompt_tokens"), usage.get("completion_tokens"),
-                    total=usage.get("total_tokens"),
-                    reasoning=(usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
-                    model=data.get("model"),
-                )
                 if adjusted:
-                    capabilities.remember(capability_key, simple=simple, token_key=token_key)
+                    capabilities.remember(capability_key, dropped=tuple(sorted(dropped)),
+                                          token_key=token_key)
 
                 # Cut off because the token limit was reached (the model's own
                 # "thinking" also uses these tokens). Ask again with more room.
@@ -196,34 +209,49 @@ def meta_generate(prompt: str, max_output_tokens: int = 1200, json_mode: bool = 
                                         "invalid_response", code)
                 return text
 
-            body = response.text[:400]
-            failure = classify(code, response.text, response.headers, max_wait=_timeout())
+            try:
+                diagnostics.chat_usage("meta", response.json(), required=True)
+            except (ValueError, RecursionError):
+                pass
+
+            body = "See provider dashboard for details"
+            sent = [name for name in ("reasoning_effort", "response_format", token_key)
+                    if name in payload]
+            failure = classify(code, response.text, response.headers, max_wait=_timeout(),
+                               sent=sent)
+            record_attempt("meta", s["model"], attempts, failure, code)
+
+            def error(message):
+                return ProviderError(message, failure.kind, code, failure.parameter,
+                                     failure.retry_after)
 
             if failure.kind == "authentication":
-                raise ProviderError(f"Meta API key rejected ({code}). Check META_API_KEY.",
-                                    failure.kind, code)
+                raise error(f"Meta API key rejected ({code}). Check META_API_KEY.")
+            if failure.kind == "permission":
+                raise error(f"Meta API permission denied ({code}) for this key or model.")
+            if failure.kind == "missing_model":
+                raise error(f"Meta API {code}: model not found. Check META_MODEL.")
 
-            if code == 404:
-                raise ProviderError(f"Meta API 404. Check META_MODEL.", failure.kind, code)
-
-            if code == 400:
+            if failure.kind in ("unsupported_parameter", "invalid_request", "payload_too_large"):
                 if growths:
                     raise TruncationError(
                         "Meta output was truncated and a larger allowance was refused"
                     )
-                if not simple:
+                if failure.parameter == token_key:
+                    if token_key == "max_tokens":
+                        budget.reserve(diagnostics.current_task())
+                        token_key, adjusted = "max_completion_tokens", True
+                        continue
+                elif failure.parameter and failure.parameter not in dropped:
                     budget.reserve(diagnostics.current_task())
-                    simple = adjusted = True
-                    log.warning("meta 400, retrying without optional settings")
-                    continue
-                if token_key == "max_tokens":
-                    budget.reserve(diagnostics.current_task())
-                    token_key = "max_completion_tokens"
+                    dropped.add(failure.parameter)
                     adjusted = True
-                    log.warning("meta 400, retrying with max_completion_tokens")
+                    log.warning("meta refused %s, retrying without it", failure.parameter)
                     continue
-                raise ProviderError("Meta API Error 400", failure.kind, code)
+                raise error(f"Meta API Error {code} ({failure.kind}): {body}")
 
+            if failure.kind.startswith("rate_limit"):
+                gate.throttled(failure.retry_after if failure.retryable else None)
             if (failure.retryable and temporary < MAX_TEMPORARY_RETRIES
                     and budget.remaining_seconds() > 0):
                 temporary += 1
@@ -232,4 +260,4 @@ def meta_generate(prompt: str, max_output_tokens: int = 1200, json_mode: bool = 
                                    else temporary)
                 continue
 
-            raise ProviderError(f"Meta API Error {code}: {body}", failure.kind, code)
+            raise error(f"Meta API Error {code}: {body}")

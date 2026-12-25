@@ -50,23 +50,69 @@ def _load(text: str):
     )
 
 
-def parse_object(response: str) -> dict:
-    """Read the one JSON object in an answer (code fences and chatter allowed)."""
-    text = str(response or "")
-    start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end < start:
-        raise ContractError("No JSON object in the answer.", ["no_json_object"])
-    body = text[start:end + 1]
+_OBJECT_LIKE = re.compile(r'\{\s*["}]')
+
+
+def _closing(text: str, start: int) -> int | None:
+    """Find the matching closing brace, ignoring braces inside JSON strings."""
+    depth, quoted, escaped = 0, False, False
+    for index in range(start, len(text)):
+        char = text[index]
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if not depth:
+                return index
+    return None
+
+
+def _candidate(body: str):
     try:
         return _load(body)
-    except json.JSONDecodeError as error:
+    except json.JSONDecodeError:
         repaired = _STRING_OR_TRAILING_COMMA.sub(lambda match: match.group(1) or "", body)
-        if repaired != body:
+        if repaired == body:
+            raise
+        return _load(repaired)
+
+
+def parse_object(response: str) -> dict:
+    """Recover one unambiguous JSON object from code fences or surrounding prose."""
+    text = str(response or "")
+    found = {}
+    start = text.find("{")
+    while start != -1:
+        end = _closing(text, start)
+        object_like = _OBJECT_LIKE.match(text, start)
+        following = start + 1
+        if end is None:
+            if object_like:
+                raise ContractError("Invalid JSON: the object is cut off.", ["invalid_json"])
+        else:
             try:
-                return _load(repaired)
-            except json.JSONDecodeError:
-                pass
-        raise ContractError(f"Invalid JSON: {error.msg}", ["invalid_json"]) from error
+                value = _candidate(text[start:end + 1])
+                found[json.dumps(value, sort_keys=True)] = value
+                following = end + 1
+            except (json.JSONDecodeError, RecursionError) as error:
+                if object_like:
+                    raise ContractError(f"Invalid JSON: {error}", ["invalid_json"]) from error
+        start = text.find("{", following)
+    if not found:
+        raise ContractError("No JSON object in the answer.", ["no_json_object"])
+    if len(found) > 1:
+        raise ContractError("Several different JSON objects in the answer.",
+                            ["ambiguous_json"])
+    return next(iter(found.values()))
 
 
 def validate(data: dict, schema: dict) -> dict:
