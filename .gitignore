@@ -24,7 +24,7 @@ generated/
 output/
 
 # User data
-data/
+/data/
 
 # IDE
 .vscode/
@@ -38,7 +38,7 @@ assets
 
 # ResumeAI production data and generated files
 .env
-data/
+/data/
 assets/
 generated/
 data/keys/
