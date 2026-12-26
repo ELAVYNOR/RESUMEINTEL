@@ -344,7 +344,7 @@
 
     {% for cert in certifications %}
     <div class="row cert">
-        <span><strong>{{ cert.title }}</strong>{% if cert.issuer %} - {{ cert.issuer | trim }}{% endif %}</span>
+        <span><strong>{% if cert.link %}<a href="{{ cert.link }}">{{ cert.title }}</a>{% else %}{{ cert.title }}{% endif %}</strong>{% if cert.issuer %} - {{ cert.issuer | trim }}{% endif %}</span>
         {% if cert.issue_date %}<span class="dates">{{ cert.issue_date[:7] | month_year }}</span>{% endif %}
     </div>
     {% endfor %}

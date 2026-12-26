@@ -1,7 +1,7 @@
 ---
 name: project_selection
 description: Choose the strongest projects for the role.
-version: "1.0.0"
+version: "1.1.0"
 input_schema: plan_input.v1
 output_schema: plan_output.v1
 ---
@@ -25,7 +25,7 @@ Ranked project records and budget.
 Fewer relevant projects are better than padding.
 
 ## Factual constraints
-Keep project IDs. Never merge projects.
+Keep project IDs. Never merge projects. Choose only from the supplied projects; they are the only ones the candidate selected. A featured mark never adds a project that was not supplied. Never invent or recall another project. If none are supplied, return an empty projects list.
 
 ## Examples
 Good: A retrieval project and a risk model for an AI role.

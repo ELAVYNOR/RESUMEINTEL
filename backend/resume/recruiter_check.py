@@ -5,10 +5,10 @@ import re
 
 from backend.ai.keyword_guard import (
     BANNED_WORDS, generic_phrases, has_word, job_terms, similar, stuffed_terms)
+from backend.resume.skill_selector import MAX_TOTAL as MAX_SKILLS
 
 
 MAX_SUMMARY_WORDS = 55
-MAX_SKILLS = 28
 MAX_BULLET_WORDS = 30
 MIN_KEYWORD_COVERAGE = 0.6
 

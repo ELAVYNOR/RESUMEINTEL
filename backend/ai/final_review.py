@@ -26,18 +26,20 @@ from backend.ai.llm import _settings, generate_json
 from backend.ai.matcher import names_of
 from backend.ai.resume_optimizer import allow_confirmed
 from backend.ai.skill_registry import registry
-from backend.ai.snapshot import build_snapshot
+from backend.ai.snapshot import build_snapshot, restore_certifications
 from backend.data.personal_loader import load_personal_data
 from backend.generator import page_image, pdf_verify
 from backend.qito import scheduler
 from backend.qito.response_cache import VALIDATOR_VERSION
 from backend.storage import docstore
+from backend.utils.urls import clean_links
 
 PRIVATE = page_image.PRIVATE
 MAX_LAYOUT_LEVEL = 2
 CHECK_CATEGORY = {
     "one_page": "content", "font_legible": "content", "within_bounds": "layout",
-    "links": "template", "preview_matches_pdf": "extraction", "reading_order": "extraction",
+    "links": "template", "certificate_links": "template",
+    "preview_matches_pdf": "extraction", "reading_order": "extraction",
     "text_extraction": "extraction", "a4_size": "infrastructure",
     "photo_loaded": "infrastructure",
 }
@@ -96,6 +98,8 @@ def _ask(task: str, data: dict, evidence: AbstractSet[str] = frozenset(),
     try:
         answer = generate_json(task, data=data, max_output_tokens=2500, check=check,
                                **({"image": image} if image else {}))
+    except budget.BudgetExhausted:
+        raise
     except Exception as error:
         diagnostics.partial(task, f"review unavailable ({type(error).__name__})")
         answer = None
@@ -132,7 +136,8 @@ def _materials(context: dict):
 def _build_materials(context: dict):
     job = JobAnalysis.model_validate(context["job"])
     report = MatchReport.model_validate(context["report"])
-    snapshot = build_snapshot(context["profile_type"])
+    snapshot = (copy.deepcopy(context["snapshot"]) if context.get("snapshot")
+                else build_snapshot(context["profile_type"]))
     allow_confirmed(snapshot, context["confirmed"])
     return job, report, snapshot
 
@@ -140,7 +145,7 @@ def _build_materials(context: dict):
 def _profile_header() -> dict:
     """Authoritative saved name and contact facts."""
     personal = load_personal_data()
-    return {**(personal.get("profile") or {}), **(personal.get("contact") or {})}
+    return clean_links({**(personal.get("profile") or {}), **(personal.get("contact") or {})})
 
 
 def _entity_ids(draft: dict, snapshot) -> dict:
@@ -423,6 +428,8 @@ def _correct(context: dict, findings: list) -> dict | None:
     try:
         new, _ = improver.revise({"draft": draft, "items": items, "reports": reports},
                                  job, snapshot, context["analysis"])
+    except budget.BudgetExhausted:
+        raise
     except Exception as error:
         diagnostics.partial("final_correction", f"unavailable ({type(error).__name__})")
         return None
@@ -438,12 +445,15 @@ def apply_draft(resume, draft: dict, context: dict):
     new.summary["content"] = draft["summary"]
     new.skills = copy.deepcopy(draft["skills"])
     existing = {p.get("id"): p for p in resume.projects}
+    project_ids = set(snapshot.of_type("project"))
     new.projects = [copy.deepcopy({
-        **(snapshot.entities.get(p.get("id"), {}).get("record") or {}),
-        **existing.get(p.get("id"), {}), **p}) for p in draft["projects"]][:3]
+        **snapshot.entities[p["id"]]["record"],
+        **existing.get(p.get("id"), {}), **p}) for p in draft["projects"]
+        if p.get("id") in project_ids][:3]
     for name in ("experience", "education", "certifications", "achievements"):
         if name in draft:
             setattr(new, name, copy.deepcopy(draft[name]))
+    new.certifications = restore_certifications(new.certifications, snapshot)
     return new
 
 
@@ -621,6 +631,8 @@ def finalize(render, resume, context: dict):
             result = _inspect(candidate, candidate_context, new_variants, seen)
             reason = regression(outcome, result, context["draft"], new_draft)
             committed = not reason
+        except budget.BudgetExhausted:
+            raise
         except (ValueError, RuntimeError, OSError) as error:
             reason = f"render failed ({type(error).__name__})"
         finally:

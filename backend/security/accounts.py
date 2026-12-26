@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS user_credentials (
     created_at    timestamptz NOT NULL DEFAULT now()
 )
 """
+_MIGRATE = ("ALTER TABLE user_credentials ADD COLUMN IF NOT EXISTS "
+            "verified boolean NOT NULL DEFAULT false")
 
 
 class AccountExists(Exception):
@@ -47,6 +49,7 @@ def _prepare() -> None:
     if not _table_ready:
         with db._get_pool().connection() as conn:
             conn.execute(_SCHEMA)
+            conn.execute(_MIGRATE)
         _table_ready = True
 
 
@@ -110,13 +113,13 @@ def clear_password(email: str) -> None:
     if not is_production():
         with _lock:
             data = _read_file()
-            if data.pop(email, None) is not None:
+            if not (data.get(email) or {}).get("verified") and data.pop(email, None):
                 _write_file(data)
         return
     _prepare()
     with db._get_pool().connection() as conn:
         conn.execute(
-            "DELETE FROM user_credentials WHERE email = %s", (email,)
+            "DELETE FROM user_credentials WHERE email = %s AND NOT verified", (email,)
         )
 
 
@@ -132,6 +135,7 @@ def set_password(email: str, password: str, name: str | None = None) -> None:
             data[email] = {
                 "name": name or record.get("name") or email.split("@")[0],
                 "password_hash": pw_hash,
+                "verified": True,
             }
             _write_file(data)
         return
@@ -139,7 +143,8 @@ def set_password(email: str, password: str, name: str | None = None) -> None:
     db.ensure_user(email, name, None)
     with db._get_pool().connection() as conn:
         conn.execute(
-            "INSERT INTO user_credentials (email, password_hash) VALUES (%s, %s) "
-            "ON CONFLICT (email) DO UPDATE SET password_hash = EXCLUDED.password_hash",
+            "INSERT INTO user_credentials (email, password_hash, verified) "
+            "VALUES (%s, %s, true) ON CONFLICT (email) DO UPDATE "
+            "SET password_hash = EXCLUDED.password_hash, verified = true",
             (email, pw_hash),
         )

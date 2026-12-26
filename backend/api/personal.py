@@ -2,6 +2,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request, Response, UploadFile
 
+from backend.api import validate
 from backend.storage import docstore, photo
 
 router = APIRouter(prefix="/personal", tags=["Personal"])
@@ -21,7 +22,7 @@ def update_profile(data: dict):
         last = str(data.get("last_name") or "").strip()
         if (first or last) and not str(data.get("full_name") or "").strip():
             data = {**data, "full_name": " ".join(p for p in (first, last) if p)}
-    docstore.write(PROFILE, data)
+    docstore.write(PROFILE, validate.record(data))
 
     return {"message": "Profile Updated"}
 

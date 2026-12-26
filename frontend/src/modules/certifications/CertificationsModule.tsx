@@ -13,6 +13,7 @@ import DeleteButton from "../../components/ui/DeleteButton";
 
 import { useToast } from "../../context/ToastContext";
 import { formatDate } from "../../utils/format";
+import { isWebUrl } from "../../utils/urls";
 
 import {
   getCertifications,
@@ -66,9 +67,9 @@ export default function CertificationsModule() {
 
     if (
       form.credential_url &&
-      !/^https?:\/\/.+/.test(form.credential_url)
+      !isWebUrl(form.credential_url)
     ) {
-      toast.error("Credential URL must be a valid URL.");
+      toast.error("Credential URL must be a valid http or https link.");
       return;
     }
 
@@ -84,16 +85,21 @@ export default function CertificationsModule() {
       toast.success("Certification added.");
     } catch (error) {
       console.error(error);
-      toast.error("Could not add this certification. Please try again.");
+      const detail = error && typeof error === "object" && "response" in error
+        ? (error.response as { data?: { detail?: unknown } } | undefined)?.data?.detail
+        : undefined;
+      toast.error(typeof detail === "string"
+        ? detail
+        : "Could not add this certification. Please try again.");
     } finally {
       setSaving(false);
     }
 
   }
 
-  async function remove(index: number) {
+  async function remove(id: string) {
     try {
-      await deleteCertification(index);
+      await deleteCertification(id);
       load();
       toast.success("Certification removed.");
     } catch (error) {
@@ -175,15 +181,15 @@ export default function CertificationsModule() {
           />
         ) : (
           <div className="item-grid">
-            {items.map((item,index)=>(
-              <article className="item" key={index}>
+            {items.map((item)=>(
+              <article className="item" key={item.id}>
                 <div className="item__top">
                   <div>
                     <h3 className="item__title">{item.title}</h3>
                     <p className="item__sub">{item.issuer}</p>
                   </div>
 
-                  <DeleteButton onConfirm={()=>remove(index)} />
+                  <DeleteButton onConfirm={()=>remove(item.id)} />
                 </div>
 
                 <div className="item__meta">
@@ -195,12 +201,12 @@ export default function CertificationsModule() {
                   )}
                 </div>
 
-                {item.credential_url && (
+                {isWebUrl(item.credential_url) && (
                   <div className="item__links">
                     <a
                       href={item.credential_url}
                       target="_blank"
-                      rel="noreferrer"
+                      rel="noopener noreferrer"
                     >
                       <ExternalLink size={14} />
                       View credential

@@ -5,8 +5,8 @@ import re
 from collections import Counter
 
 
-MAX_TOTAL = 28
-MAX_PER_CATEGORY = 8
+MAX_TOTAL = 36
+MAX_PER_CATEGORY = 10
 MAX_SOFT = 6
 MAX_LANGUAGES_WHEN_VAGUE = 3
 MAX_OTHER_WHEN_VAGUE = 2
@@ -112,11 +112,54 @@ CONFIRMED_CATEGORY = {
 }
 
 
+# Basics that fresher screenings look for. These are retained only when saved.
+CORE_SKILLS = frozenset({
+    "git",
+    "dbms", "data structures and algorithms",
+    "object-oriented programming", "computer networks",
+})
+
+
 def norm(value) -> str:
     if not isinstance(value, str):
         return ""
     key = " ".join(value.strip().casefold().split())
     return ALIASES.get(key, key)
+
+
+def limit_category(category: str, names: list) -> list:
+    """Apply the per-line cap while retaining core skills in their saved order."""
+    cap = MAX_SOFT if category == "soft_skills" else MAX_PER_CATEGORY
+    ranked = sorted(range(len(names)), key=lambda i: norm(names[i]) not in CORE_SKILLS)
+    return [names[i] for i in sorted(ranked[:cap])]
+
+
+def fit_skills(skills: dict) -> dict:
+    """Fit the section within MAX_TOTAL without leaving a one-item soft-skills line."""
+    result = {category: list(names) for category, names in skills.items() if names}
+
+    def over():
+        return sum(map(len, result.values())) > MAX_TOTAL
+
+    if len(result) > 1 and (len(result.get("soft_skills", [])) == 1 or over()):
+        result.pop("soft_skills", None)
+
+    for keep, spare_core in ((2, True), (1, True), (1, False)):
+        for category in TRIM_ORDER:
+            names = result.get(category, [])
+            while over() and len(names) > keep:
+                index = next(
+                    (i for i in range(len(names) - 1, -1, -1)
+                     if not spare_core or norm(names[i]) not in CORE_SKILLS),
+                    None,
+                )
+                if index is None:
+                    break
+                del names[index]
+    for category in TRIM_ORDER:
+        if over():
+            result.pop(category, None)
+    return result
 
 
 def _has_word(text: str, word: str) -> bool:
@@ -216,8 +259,9 @@ def select_skills(
             and norm(skill) not in default_keys
         ]
         direct.sort(key=lambda skill: (-usage[norm(skill)], skills.index(skill)))
-        limit = MAX_SOFT if category == "soft_skills" else MAX_PER_CATEGORY
-        picked = (base + direct)[:limit]
+        core = [skill for skill in skills
+                if norm(skill) in CORE_SKILLS and skill not in base + direct]
+        picked = limit_category(category, base + direct + core)
 
         if not picked and category in categories:
             ranked = sorted(
@@ -244,15 +288,7 @@ def select_skills(
         if languages:
             result["languages"] = languages
 
-    def total():
-        return sum(len(skills) for skills in result.values())
-
-    for category in TRIM_ORDER:
-        while total() > MAX_TOTAL and len(result.get(category, [])) > 1:
-            result[category].pop()
-    for category in TRIM_ORDER:
-        if total() > MAX_TOTAL and category in result:
-            del result[category]
+    result = fit_skills(result)
 
     return {
         category: result[category]
@@ -291,17 +327,15 @@ def plan_skills(planned: dict, snapshot, job, report) -> dict:
         chosen += sorted((n for n in pool if norm(n) in direct), key=lambda n: direct.index(norm(n)))
         if not chosen:
             chosen = [n for n in pool if norm(n) in supporting][:MAX_OTHER_WHEN_VAGUE + 1]
+        chosen += [n for n in pool if norm(n) in CORE_SKILLS]
         chosen = list(dict.fromkeys(chosen))
         if chosen:
-            result[category] = chosen[:MAX_SOFT if category == "soft_skills" else MAX_PER_CATEGORY]
+            result[category] = limit_category(category, chosen)
 
     if not result and snapshot.skill_pool.get("languages"):
         result["languages"] = snapshot.skill_pool["languages"][:MAX_LANGUAGES_WHEN_VAGUE]
 
-    for category in TRIM_ORDER:
-        while sum(map(len, result.values())) > MAX_TOTAL and len(result.get(category, [])) > 1:
-            result[category].pop()
-    return result
+    return fit_skills(result)
 
 
 def add_confirmed(skills: dict, confirmed: list) -> dict:
@@ -312,4 +346,6 @@ def add_confirmed(skills: dict, confirmed: list) -> dict:
         if norm(skill) not in have:
             result.setdefault(CONFIRMED_CATEGORY.get(norm(skill), "tools"), []).append(skill.strip())
             have.add(norm(skill))
-    return {category: result[category] for category in CATEGORY_ORDER if category in result}
+    return fit_skills({
+        category: result[category] for category in CATEGORY_ORDER if category in result
+    })

@@ -1,5 +1,6 @@
 # backend/ai/progress.py
 """Real pipeline events and cooperative cancellation for one run."""
+import contextlib
 import contextvars
 
 _sink: contextvars.ContextVar = contextvars.ContextVar("progress_sink", default=None)
@@ -50,4 +51,22 @@ def metric(detail: dict) -> None:
 
 
 def response_cache():
-    return getattr(_sink.get(), "response_cache", None)
+    return getattr(_sink.get(), "response_cache", None) or _direct_cache.get()
+
+
+_direct_cache: contextvars.ContextVar = contextvars.ContextVar("direct_cache", default=None)
+
+
+@contextlib.contextmanager
+def generation_cache():
+    """Use a duplicate-call cache for direct requests outside a managed run."""
+    if response_cache() is not None:
+        yield
+        return
+    from backend.qito.response_cache import ResponseCache
+
+    token = _direct_cache.set(ResponseCache())
+    try:
+        yield
+    finally:
+        _direct_cache.reset(token)

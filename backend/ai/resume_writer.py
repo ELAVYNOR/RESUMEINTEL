@@ -210,7 +210,8 @@ def _draft_call(job, snapshot, plan: dict, state: dict, wanted: dict, level: str
         return [{"id": i,
                  "title": str(snapshot.entities[i]["record"].get("title")
                               or snapshot.entities[i]["record"].get("position") or ""),
-                 "current": not snapshot.entities[i]["record"].get("end_date"),
+                 "current": (snapshot.entities[i]["type"] == "experience"
+                             and not snapshot.entities[i]["record"].get("end_date")),
                  "evidence": [{"id": e.id, "text": e.text} for e in snapshot.evidence(i)]}
                 for i in ids]
 

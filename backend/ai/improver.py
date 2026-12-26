@@ -8,7 +8,7 @@ import time
 import uuid
 
 from backend.ai import diagnostics
-from backend.ai.budget import limits
+from backend.ai.budget import BudgetExhausted, limits
 from backend.ai.contracts import RETRIEVAL_ONLY
 from backend.ai.keyword_guard import BANNED_WORDS, has_word, proper_case
 from backend.ai.llm import generate_json
@@ -16,6 +16,7 @@ from backend.ai.project_rewriter import check_bullets
 from backend.ai.resume_writer import _summary_problem, saved_lines
 from backend.ai.reviewers import (SCORERS, blockers, composite, entity_ids, known_ids,
                                   review_items, view_of)
+from backend.ai.snapshot import names_excluded_project
 from backend.ai.summary_generator import fallback_summary
 from backend.resume.tailor import headline_problem
 from backend.resume.validator import check_draft
@@ -265,6 +266,8 @@ def restore_saved(version: dict, snapshot, projects: list, analysis: dict):
         elif item_id == "summary":
             doc = docstore.read_all_personal().get("summary") or {}
             saved = str(doc.get("summary", "") if isinstance(doc, dict) else doc).strip()
+            if names_excluded_project(saved, snapshot):
+                saved = ""
             new["summary"] = saved or fallback_summary(projects)
             claims.pop("summary", None)
         elif ".bullet." in item_id:
@@ -312,6 +315,8 @@ def compare(versions: list, job) -> dict | None:
                                   exclude=RETRIEVAL_ONLY),
             "drafts": drafts, "remaining_budget": {"improvements": 0},
         }, max_output_tokens=2000, check=check)
+    except BudgetExhausted:
+        raise
     except Exception as error:
         diagnostics.note("decision", {"unavailable": type(error).__name__})
         return None

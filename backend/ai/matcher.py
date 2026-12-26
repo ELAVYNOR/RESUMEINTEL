@@ -7,6 +7,7 @@ from backend.ai.contracts import Match, MatchReport, check_references
 from backend.ai.json_contract import ContractError
 from backend.ai.llm import generate_json
 from backend.ai.keyword_guard import has_word
+from backend.ai.snapshot import eligible_projects
 from backend.storage import docstore
 
 
@@ -106,26 +107,8 @@ Problem Solving
 PROJECT TECHNOLOGIES
 ==================================================
 
-Technologies explicitly listed inside Candidate Resume Projects
-may also be considered candidate-supported skills.
-
-Examples from the supplied projects include:
-
-PostgreSQL
-Scikit-learn
-SHAP
-Machine Learning
-Vision AI
-Razorpay
-FFmpeg
-Whisper
-Ollama
-Gemini API
-TensorFlow
-OpenCV
-Faster-Whisper
-Piper TTS
-Stellar Blockchain
+Technologies explicitly listed inside the supplied Candidate Resume
+Projects may also be considered candidate-supported skills.
 
 Only use a project technology if it is explicitly present in the
 supplied project data.
@@ -412,8 +395,7 @@ def load_resume_skills() -> dict:
 
 
 def load_resume_projects() -> list:
-
-    return docstore.read(PROJECTS_FILE)
+    return eligible_projects(docstore.read(PROJECTS_FILE))
 
 
 def match_skills(job_requirements: dict) -> dict:

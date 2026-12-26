@@ -52,7 +52,7 @@ cd RESUMEINTEL
 ### Option 1: Docker
 
 ```bash
-cp .env.example .env      # add your API key
+cp .env.example .env      # add your API key and OWNER_EMAIL
 docker compose up --build
 ```
 
@@ -67,7 +67,7 @@ python -m venv .venv
 source .venv/bin/activate     # Windows: .venv\Scripts\activate
 pip install -e .
 resumeai setup                # Python, Chromium and npm packages; creates .env
-# add your API key to .env
+# in .env, add your API key and set OWNER_EMAIL to your email
 resumeai start
 ```
 
@@ -83,6 +83,8 @@ Open <http://localhost:5173>.
 The first generation needs internet access: ChromaDB downloads its embedding model once.
 
 ## First resume
+
+On the sign-in screen, choose **Create account** and use the same email as `OWNER_EMAIL`.
 
 1. Fill in **Profile**, **Contact**, **Education**, **Technical skills** and **Projects**. Add experience, certifications and achievements if you have them.
 2. Open **Resume generator**.
@@ -171,7 +173,7 @@ Serve the site over HTTPS. Users add their own AI keys in the app. Keep `KEY_ENC
 
 ## Safety
 
-- **Local mode has no login.** Keep it on your own machine. Docker binds to `127.0.0.1` by default.
+- **Local mode does not protect the API.** There is a sign-in screen, but the server accepts requests without it. Keep it on your own machine. Docker binds to `127.0.0.1` by default.
 - **Your data goes to the AI provider you choose.** Job text and resume content are sent to it.
 - **Encryption at rest** in production: Fernet for data, photos and API keys; scrypt for passwords.
 - **Fabrication checks reduce errors, they do not remove them.** You are responsible for what you send.
@@ -206,6 +208,7 @@ The backend tests use a fake model, so no API key is needed. `tests/test_skill_s
 | `Python packages missing` | Run `resumeai setup` with the virtual environment active |
 | Port already in use | `resumeai start --port 5174 --backend-port 8001` |
 | PDF generation fails | `playwright install chromium` (on Linux add `--with-deps`) |
+| `Set OWNER_EMAIL` on sign-up | Add `OWNER_EMAIL` to `.env` and restart |
 | Provider shows as unavailable | Check the key and model name in `.env`, then restart |
 | `generated` directory error | Start with `resumeai start`, or create the folder first |
 

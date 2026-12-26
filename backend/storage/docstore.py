@@ -16,6 +16,8 @@ import copy
 import json
 import logging
 import os
+import threading
+import uuid
 from pathlib import Path
 
 from backend.security.config import is_production
@@ -59,6 +61,17 @@ def _user() -> str:
     return email
 
 
+_locks: dict[tuple[str, str], threading.RLock] = {}
+_locks_guard = threading.Lock()
+
+
+def lock(path) -> threading.RLock:
+    """Serialize a user's read-modify-write operation within this process."""
+    owner = _user() if is_production() else "local"
+    with _locks_guard:
+        return _locks.setdefault((owner, _key(path)), threading.RLock())
+
+
 def read(path):
     """Return the data for a file like Path('data/personal/skills.json')."""
     key = _key(path)
@@ -92,7 +105,12 @@ def write(path, data) -> None:
 
     file = Path(path)
     file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(json.dumps(data, indent=4, ensure_ascii=False), encoding="utf-8")
+    temporary = file.with_name(f".{file.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        temporary.write_text(json.dumps(data, indent=4, ensure_ascii=False), encoding="utf-8")
+        os.replace(temporary, file)
+    finally:
+        temporary.unlink(missing_ok=True)
 
     owner = owner_email()
     if db.enabled() and owner:

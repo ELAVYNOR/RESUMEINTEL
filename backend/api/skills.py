@@ -2,6 +2,7 @@ from pathlib import Path
 
 from fastapi import APIRouter
 
+from backend.api import validate
 from backend.storage import docstore
 
 router = APIRouter(prefix="/skills", tags=["Skills"])
@@ -16,6 +17,6 @@ def get_skills():
 
 @router.put("/")
 def save_skills(data: dict):
-    docstore.write(FILE, data)
+    docstore.write(FILE, validate.skills(data))
 
     return {"message": "Skills Updated"}

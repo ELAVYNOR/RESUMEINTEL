@@ -6,6 +6,7 @@ from pathlib import Path
 from backend.ai import diagnostics
 from backend.ai.llm import generate_json
 from backend.qito import scheduler
+from backend.ai.snapshot import eligible_projects
 from backend.storage import docstore
 from backend.ai.keyword_guard import (
     MAX_BULLETS,
@@ -67,7 +68,7 @@ PROJECT DATA (the only source of truth)
 
 
 def load_projects():
-    return docstore.read(PROJECTS_FILE)
+    return eligible_projects(docstore.read(PROJECTS_FILE))
 
 
 def rewrite_project(

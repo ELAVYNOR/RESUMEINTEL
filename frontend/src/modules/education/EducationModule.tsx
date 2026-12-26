@@ -107,9 +107,9 @@ export default function EducationModule() {
 
   }
 
-  async function remove(index: number) {
+  async function remove(id: string) {
     try {
-      await deleteEducation(index);
+      await deleteEducation(id);
       load();
       toast.success("Education removed.");
     } catch (error) {
@@ -247,18 +247,18 @@ export default function EducationModule() {
           />
         ) : (
           <div className="item-grid">
-            {education.map((item, index) => {
+            {education.map((item) => {
               const range = formatRange(item.start_date, item.end_date);
 
               return (
-                <article className="item" key={index}>
+                <article className="item" key={item.id}>
                   <div className="item__top">
                     <div>
                       <h3 className="item__title">{item.degree}</h3>
                       <p className="item__sub">{item.specialization}</p>
                     </div>
 
-                    <DeleteButton onConfirm={() => remove(index)} />
+                    <DeleteButton onConfirm={() => remove(item.id)} />
                   </div>
 
                   <div className="item__meta">

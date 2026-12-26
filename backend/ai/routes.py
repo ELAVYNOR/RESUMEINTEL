@@ -25,7 +25,7 @@ from backend.ai.project_ranker import rank_projects
 from backend.ai.summary_generator import generate_summary
 from backend.ai.project_rewriter import rewrite_projects
 from backend.ai.ats_score import calculate_ats_score
-from backend.ai.resume_optimizer import optimize_resume
+from backend.ai.resume_optimizer import optimize_resume, preview_match
 
 router = APIRouter(
     prefix="/ai",
@@ -83,11 +83,8 @@ def ats_score(request: ATSScoreRequest):
 
 @router.post("/skill-preview", response_model=SkillPreviewResponse)
 def preview_resume_skills(request: JobDescriptionRequest):
-    analysis = analyze_job_description(request.job_description)
-    return SkillPreviewResponse(
-        analysis=analysis,
-        skill_match=match_skills(analysis),
-    )
+    analysis, skill_match = preview_match(request.job_description)
+    return SkillPreviewResponse(analysis=analysis, skill_match=skill_match)
 
 
 @router.post("/optimize-resume", response_model=OptimizedResumeResponse)

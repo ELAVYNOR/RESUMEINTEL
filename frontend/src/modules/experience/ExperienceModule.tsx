@@ -79,9 +79,9 @@ export default function ExperienceModule() {
     }
   }
 
-  async function remove(index: number) {
+  async function remove(id: string) {
     try {
-      await deleteExperience(index);
+      await deleteExperience(id);
       load();
       toast.success("Experience removed.");
     } catch (error) {
@@ -222,14 +222,14 @@ export default function ExperienceModule() {
           />
         ) : (
           <div className="item-grid">
-            {experience.map((item, index) => {
+            {experience.map((item) => {
               const range = formatRange(item.start_date, item.end_date);
               const tech = toList(item.technologies);
               const duties = toList(item.responsibilities, /\n+/);
               const hasContent = item.position || item.company;
 
               return (
-                <article className="item" key={index}>
+                <article className="item" key={item.id}>
                   <div className="item__top">
                     <div>
                       <h3 className="item__title">
@@ -243,7 +243,7 @@ export default function ExperienceModule() {
                       </p>
                     </div>
 
-                    <DeleteButton onConfirm={() => remove(index)} />
+                    <DeleteButton onConfirm={() => remove(item.id)} />
                   </div>
 
                   {(item.location || range) && (

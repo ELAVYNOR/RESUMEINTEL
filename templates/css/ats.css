@@ -465,3 +465,5 @@ h2 { font-size: 13px; font-weight: 800; letter-spacing: .6px; color: #14213D;
     body { max-width: 210mm; margin: 0 auto; padding: 9mm; }
 }
 
+.cert a { color: inherit; text-decoration: none; }
+
