@@ -1,5 +1,5 @@
 # backend/ai/budget.py
-"""Generation accounting and cancellation; no cumulative resource budget.
+"""Generation accounting and cancellation; optional hard limits, off by default.
 
 Calls are counted atomically before dispatch.
 """
@@ -26,32 +26,42 @@ def limits() -> dict:
     return {
         "max_cycles": _setting("RESUME_MAX_IMPROVEMENTS", 2, 0, 5),
         "target": _setting("RESUME_TARGET_SCORE", 90, 0, 100),
-        "seconds": float("inf"),
-        "calls": float("inf"),
-        "tokens": 0,
+        "seconds": _setting("RESUME_TIME_LIMIT_SECONDS", 0, 0, 3600) or float("inf"),
+        "calls": _setting("RESUME_CALL_LIMIT", 0, 0, 200) or float("inf"),
+        "tokens": _setting("RESUME_TOKEN_LIMIT", 0, 0, 10_000_000),
     }
 
 
 def remaining_seconds() -> float:
-    return float("inf")
+    return max(0.0, limits()["seconds"] - diagnostics.elapsed_seconds())
 
 
 def call_timeout(default: float) -> float:
-    return default
+    return min(default, max(MIN_CALL_SECONDS, remaining_seconds()))
 
 
 def exhausted(calls: int = 1) -> str:
+    limit = limits()
+    if diagnostics.calls_made() + calls > limit["calls"]:
+        return "call_budget_exhausted"
+    if remaining_seconds() < MIN_CALL_SECONDS:
+        return "time_budget_exhausted"
+    if limit["tokens"] and diagnostics.tokens_used() >= limit["tokens"]:
+        return "token_budget_exhausted"
     return ""
 
 
 def available(calls: int = 1) -> bool:
-    return True
+    return not exhausted(calls)
 
 
 def reserve(task: str) -> None:
-    """Count one call atomically before dispatch."""
+    """Count one call atomically before dispatch, or refuse it."""
     with diagnostics.reservation_lock():
         progress.check()
+        reason = exhausted(1)
+        if reason:
+            raise BudgetExhausted(reason)
         diagnostics.attempt()
 
 

@@ -1,7 +1,7 @@
 ---
 name: summary_writing
 description: Write a short role-focused summary.
-version: "1.1.0"
+version: "1.2.0"
 input_schema: write_input.v1
 output_schema: write_output.v1
 ---
@@ -28,7 +28,7 @@ Job, candidate_level, plan, evidence and word budget.
 Exactly two sentences of plain English within the summary word budget. No first person, name, career wishes or buzzwords. No implementation details such as caching, hashing or file timestamps. No more than 4 skills. Naming the internship or best project is allowed even though it appears again below.
 
 ## Factual constraints
-Only skills, tools, numbers and titles found in the evidence. Do not overstate the work.
+Only skills, tools, numbers and titles found in the evidence. Do not overstate the work. Name or describe only supplied projects; with none supplied, mention no project.
 
 ## Examples
 These show the style only. Never copy their facts.

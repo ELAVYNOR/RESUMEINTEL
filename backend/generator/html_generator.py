@@ -3,6 +3,7 @@ import shutil
 
 from jinja2 import Environment, FileSystemLoader
 
+from backend.utils.urls import web_url
 from backend.core.config import BASE_DIR
 from backend.resume.highlighter import highlight_html
 
@@ -225,7 +226,8 @@ def generate_html(
         projects=resume.projects,
         education=resume.education,
         experience=resume.experience,
-        certifications=resume.certifications,
+        certifications=[{**cert, "link": web_url(cert.get("credential_url"))}
+                        for cert in resume.certifications],
         achievements=resume.achievements,
     )
 

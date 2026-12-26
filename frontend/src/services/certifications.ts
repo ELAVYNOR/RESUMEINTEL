@@ -8,5 +8,5 @@ export const getCertifications = async () =>
 export const addCertification = async (data: any) =>
   (await axios.post(API, data)).data;
 
-export const deleteCertification = async (index: number) =>
-  (await axios.delete(`${API}/${index}`)).data;
+export const deleteCertification = async (id: string) =>
+  (await axios.delete(`${API}/${encodeURIComponent(id)}`)).data;

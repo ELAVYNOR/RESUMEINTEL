@@ -2,6 +2,7 @@
 import copy
 
 from backend.models.resume_object import ResumeObject
+from backend.utils.urls import clean_links
 
 
 def build_resume(
@@ -19,10 +20,10 @@ def build_resume(
 
     return ResumeObject(
 
-        header={
+        header=clean_links({
             **personal.get("profile", {}),
             **personal.get("contact", {}),
-        },
+        }),
 
         summary={
             "content": summary
@@ -30,7 +31,7 @@ def build_resume(
 
         skills=skills,
 
-        projects=(projects or [])[:3],
+        projects=[clean_links(project) for project in (projects or [])[:3]],
 
         education=section("education"),
 

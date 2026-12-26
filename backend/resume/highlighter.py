@@ -263,7 +263,7 @@ def highlight_html(html: str, keywords: list[str]) -> tuple[str, list[str]]:
             for value in section.select(".skill-value"):
                 bold_in_block(value, prose=False)
 
-        elif name == "projects":
+        elif name in ("projects", "internships", "work experience"):
             for bullet in section.find_all("li"):
                 bold_in_block(bullet, prose=True)
 

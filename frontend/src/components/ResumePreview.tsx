@@ -37,20 +37,18 @@ export default function ResumePreview({ html, version = 0 }: Props) {
 
   if (!html) return null;
 
-  const normalizedPath = html.replace(/\\/g, "/");
+  const normalizedPath = html.replace(/\\/g, "/").replace(/^\/+/, "");
+  const allowedPath =
+    /^generated\/artifacts\/[a-f0-9]{16}\/html\/resume(?:_photo)?\.html$/.test(
+      normalizedPath
+    );
   const filename = normalizedPath.split("/").pop();
 
-  if (
-    filename !== "resume.html" &&
-    filename !== "resume_photo.html"
-  ) {
+  if (!allowedPath) {
     return <p className="muted">Invalid resume preview path.</p>;
   }
 
-  const previewUrl =
-    `${API_BASE_URL}/generated/html/${filename}?t=${encodeURIComponent(
-      normalizedPath
-    )}&v=${version}`;
+  const previewUrl = `${API_BASE_URL}/${normalizedPath}?v=${version}`;
 
   return (
     <div className="paper">

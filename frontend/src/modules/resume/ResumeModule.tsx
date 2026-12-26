@@ -186,7 +186,7 @@ export default function ResumeModule() {
       return;
     }
     toast.error(
-      typeof detail === "string" && (status === 400 || status === 409)
+      typeof detail === "string" && [400, 409, 429, 504].includes(status ?? 0)
         ? detail
         : "Unable to generate resume. Please check your information and try again."
     );
@@ -598,10 +598,10 @@ export default function ResumeModule() {
           >
             <div className="score-row">
               {[
-                { label: "ATS score", value: result.ats_score },
+                { label: "PDF keyword match", value: result.ats_score },
                 { label: "Skill score", value: result.skill_score },
                 { label: "Project score", value: result.project_score },
-              ].map((score) => {
+              ].filter((score) => score.value != null).map((score) => {
                 const numeric = Number(score.value);
 
                 return (

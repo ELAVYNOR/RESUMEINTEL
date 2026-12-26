@@ -8,5 +8,5 @@ export const getAchievements = async () =>
 export const addAchievement = async (data: any) =>
   (await axios.post(API, data)).data;
 
-export const deleteAchievement = async (index: number) =>
-  (await axios.delete(`${API}/${index}`)).data;
+export const deleteAchievement = async (id: string) =>
+  (await axios.delete(`${API}/${encodeURIComponent(id)}`)).data;

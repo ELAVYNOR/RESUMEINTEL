@@ -10,8 +10,11 @@ from fastapi.responses import FileResponse
 from starlette.middleware.sessions import SessionMiddleware
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from backend.ai import diagnostics
+from backend.ai.budget import BudgetExhausted
+from backend.qito.errors import ProviderError
 from backend.ai.routes import router as ai_router
 from backend.ai.skill_registry import registry
 from backend.ai.analyzer import active_provider, provider_status, use_provider
@@ -35,7 +38,8 @@ from backend.ai.title_profile import (
 )
 from backend.ai.default_profile import build_default_job_description
 from backend.core.errors import register_error_handlers
-from backend.resume.engine import generate_resume
+from backend.data.personal_loader import load_personal_data
+from backend.resume.engine import check_requested_level, generate_resume
 from backend.resume.highlighter import collect_keywords
 from backend.generator.html_generator import generate_html
 from backend.generator.pdf_generator import generate_pdfs
@@ -109,10 +113,18 @@ if PRODUCTION:
         return FileResponse(target, headers={"Cache-Control": "no-store"})
 
 else:
+    Path("generated").mkdir(exist_ok=True)
     app.mount(
         "/generated",
         StaticFiles(directory="generated"),
         name="generated",
+    )
+
+    app.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=["localhost", "127.0.0.1"] + [
+            host.strip() for host in os.getenv("ALLOWED_HOSTS", "").split(",") if host.strip()
+        ],
     )
 
     app.add_middleware(
@@ -148,6 +160,34 @@ def root():
         "status": "running",
         "message": "ResumeAI Backend"
     }
+
+
+def pdf_keyword_score(verification: dict) -> float | None:
+    """Weighted PDF keyword coverage; mandatory terms weigh three times more."""
+    variants = verification.get("variants") or [{}]
+    coverage = variants[0].get("coverage") or {}
+    parts = [(coverage[name]["score"], weight)
+             for name, weight in (("mandatory", 3), ("preferred", 1)) if name in coverage]
+    total = sum(weight for _, weight in parts)
+    return round(sum(score * weight for score, weight in parts) / total, 1) if total else None
+
+
+def provider_failure(error: ProviderError) -> HTTPException:
+    """Translate provider failures into actionable messages without leaking details."""
+    kind = str(error.kind)
+    status = 400
+    detail = "The AI provider rejected the request. Check the model and settings."
+    if kind == "authentication":
+        detail = "The AI provider rejected your API key. Check the key and try again."
+    elif kind == "permission":
+        detail = "Your API key has no access to this model."
+    elif kind == "quota":
+        detail = "Your AI provider quota or credit is used up."
+    elif kind.startswith("rate_limit"):
+        status, detail = 429, "AI provider limit reached. Wait a minute and try again."
+    elif kind in ("transient", "timeout", "network"):
+        status, detail = 504, "The AI provider did not respond. Please try again."
+    return HTTPException(status_code=status, detail=detail)
 
 
 def run_resume_pipeline(
@@ -235,7 +275,7 @@ def run_resume_pipeline(
             "resume": resume,
             "validation": result["validation"],
             "recruiter_check": result["recruiter_check"],
-            "ats_score": result["ats_score"]["ats_score"],
+            "ats_score": pdf_keyword_score(verification),
             "skill_score": result["ats_score"]["skill_score"],
             "project_score": result["ats_score"]["project_score"],
             "skill_match": result["skill_match"],
@@ -271,6 +311,10 @@ def run_resume_pipeline(
         return response
     except HTTPException:
         raise
+    except ProviderError as error:
+        raise provider_failure(error) from error
+    except BudgetExhausted as error:
+        raise HTTPException(status_code=400, detail=f"Generation stopped: {error}.") from error
     except ValueError as e:
         raise HTTPException(
             status_code=400,
@@ -296,7 +340,7 @@ def run_resume_pipeline(
 @app.post("/generate")
 def generate(request: ConfirmedResumeRequest):
     try:
-        with use_provider(request.provider), diagnostics.run():
+        with use_provider(request.provider), diagnostics.run(), progress.generation_cache():
             return run_resume_pipeline(
                 request.job_description,
                 confirmed_skills=request.confirmed_skills,
@@ -306,6 +350,10 @@ def generate(request: ConfirmedResumeRequest):
             )
     except HTTPException:
         raise
+    except ProviderError as error:
+        raise provider_failure(error) from error
+    except BudgetExhausted as error:
+        raise HTTPException(status_code=400, detail=f"Generation stopped: {error}.") from error
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -313,8 +361,9 @@ def generate(request: ConfirmedResumeRequest):
 @app.post("/generate/title")
 def generate_from_title(request: TitleResumeRequest):
     try:
-        with use_provider(request.provider), diagnostics.run():
+        with use_provider(request.provider), diagnostics.run(), progress.generation_cache():
             title = clean_title(request.title)
+            check_requested_level(title, load_personal_data())
             job_description = build_job_description_from_title(
                 title,
                 "Experienced (2 or more years)"
@@ -335,6 +384,10 @@ def generate_from_title(request: TitleResumeRequest):
             )
     except HTTPException:
         raise
+    except ProviderError as error:
+        raise provider_failure(error) from error
+    except BudgetExhausted as error:
+        raise HTTPException(status_code=400, detail=f"Generation stopped: {error}.") from error
     except ValueError as e:
         raise HTTPException(
             status_code=400,
@@ -356,8 +409,8 @@ def generate_from_title(request: TitleResumeRequest):
 def generate_default(request: DefaultResumeRequest):
     """General-purpose resume: no job description or title needed."""
     try:
-        with use_provider(request.provider), diagnostics.run():
-            job_description, title = build_default_job_description()
+        with use_provider(request.provider), diagnostics.run(), progress.generation_cache():
+            job_description, title = build_default_job_description(request.profile_type)
 
             return run_resume_pipeline(
                 job_description,
@@ -370,6 +423,10 @@ def generate_default(request: DefaultResumeRequest):
             )
     except HTTPException:
         raise
+    except ProviderError as error:
+        raise provider_failure(error) from error
+    except BudgetExhausted as error:
+        raise HTTPException(status_code=400, detail=f"Generation stopped: {error}.") from error
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     except Exception as e:

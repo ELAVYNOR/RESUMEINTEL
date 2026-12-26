@@ -14,6 +14,7 @@ import chromadb
 from langgraph.graph import END, START, StateGraph
 
 from backend.ai import diagnostics, improver, progress, resume_writer, reviewers
+from backend.ai.budget import BudgetExhausted
 from backend.ai.analyzer import (
     active_provider, analyze_job, provider_status, to_legacy_analysis, with_context)
 from backend.ai.ats_score import calculate_ats_score
@@ -23,7 +24,7 @@ from backend.ai.keyword_guard import display_technologies, proper_case
 from backend.ai.matcher import legacy_skill_match, mentions, names_of, semantic_match
 from backend.ai.project_ranker import coverage, rank_entities
 from backend.ai.skill_registry import registry
-from backend.ai.snapshot import build_snapshot
+from backend.ai.snapshot import build_snapshot, names_excluded_project
 from backend.ai.strategy import build_plan
 from backend.ai.summary_generator import fallback_summary
 from backend.ai.versioning import generation_stamp
@@ -43,7 +44,7 @@ _cache_lock = threading.Lock()
 
 # --- Vector RAG Indexer (ChromaDB) ---
 _chroma_client = chromadb.Client()
-_index_lock = threading.Lock()
+_index_lock = threading.RLock()
 
 
 def _data_stamp() -> float:
@@ -77,18 +78,26 @@ def _get_rag_collection(snapshot):
         return collection
 
 
+def _current(ids, snapshot) -> list:
+    """Drop anything the index returns that this run's records do not contain."""
+    if snapshot is None:
+        return list(ids)
+    allowed = snapshot.evidence_ids()
+    return [item for item in ids if item in allowed]
+
+
 def retrieve_evidence(job, snapshot, top_k: int = HINTS_PER_REQUIREMENT) -> dict[str, list[str]]:
     """Semantic search for each requirement: {requirement id: [evidence ids]}."""
-    collection = _get_rag_collection(snapshot)
-    if collection.count() == 0:
-        return {}
-    if not job.requirements:
-        return {}
-    results = collection.query(
-        query_texts=[" ; ".join([r.text, *r.queries]) for r in job.requirements],
-        n_results=min(top_k, collection.count()),
-    )
-    return {r.id: ids for r, ids in zip(job.requirements, results["ids"])}
+    with _index_lock:
+        collection = _get_rag_collection(snapshot)
+        if collection.count() == 0 or not job.requirements:
+            return {}
+        results = collection.query(
+            query_texts=[" ; ".join([r.text, *r.queries]) for r in job.requirements],
+            n_results=min(top_k, collection.count()),
+        )
+    return {r.id: _current(ids, snapshot)
+            for r, ids in zip(job.requirements, results["ids"])}
 
 
 def exact_hints(job, snapshot) -> dict[str, list[str]]:
@@ -101,17 +110,18 @@ def exact_hints(job, snapshot) -> dict[str, list[str]]:
 
 def related_evidence(snapshot, texts: list, top_k: int = NEIGHBOURS) -> set:
     """IDs closest in meaning to any of the texts, from the existing index."""
-    collection = _get_rag_collection(snapshot)
-    if not texts:
-        return set()
-    count = collection.count()
-    if not count:
-        raise RuntimeError("empty semantic index")
-    results = collection.query(query_texts=texts, n_results=min(top_k, count))
+    with _index_lock:
+        collection = _get_rag_collection(snapshot)
+        if not texts:
+            return set()
+        count = collection.count()
+        if not count:
+            raise RuntimeError("empty semantic index")
+        results = collection.query(query_texts=texts, n_results=min(top_k, count))
     rows = results.get("ids")
     if not isinstance(rows, list) or len(rows) != len(texts) or any(not row for row in rows):
         raise RuntimeError("incomplete semantic retrieval")
-    return {item for ids in rows for item in ids}
+    return set(_current((item for ids in rows for item in ids), snapshot))
 
 
 def _no_index(texts):
@@ -171,7 +181,7 @@ def _timed(state, name: str, started: float) -> dict:
 
 def _node_analyze_jd(state: ResumeGraphState) -> dict:
     t0 = time.perf_counter()
-    snapshot = build_snapshot(state["profile_type"])
+    snapshot = state.get("snapshot") or build_snapshot(state["profile_type"])
     index = scheduler.submit(lambda: _get_rag_collection(snapshot))
     job, extra = analyze_job(state["job_description"], state["profile_type"])
     return {"snapshot": snapshot, "index": index, "job": job, "analysis": to_legacy_analysis(job, extra),
@@ -214,6 +224,12 @@ def _node_rank_and_match(state: ResumeGraphState) -> dict:
                   else _no_index)
     report, extra = semantic_match(job, snapshot, state["hints"], neighbours=neighbours)
     skill_match = legacy_skill_match(job, report, snapshot, extra.get("recommendations", []))
+    gaps = {norm(skill) for skill in skill_match.get("missing_skills", [])}
+    invalid = [skill for skill in state.get("confirmed", [])
+               if isinstance(skill, str) and skill.strip() and norm(skill) not in gaps]
+    if invalid:
+        raise ValueError("Confirmed skills must come from the missing-skills list: "
+                         + ", ".join(invalid))
     ranked = rank_entities("project", job, report, snapshot)
     diagnostics.note("ranking", {"projects": [{"id": r["id"], "score": r["score"]} for r in ranked]})
     ranking = {"ranked_projects": ranked, "top_projects": ranked[:snapshot.budget["max_projects"]]}
@@ -257,6 +273,8 @@ def _node_generate_content(state: ResumeGraphState) -> dict:
     writing = state["writing"]
     try:
         answer = resume_writer.write(state["job"], state["snapshot"], state["plan"], writing)
+    except BudgetExhausted:
+        raise
     except (ContractError, RuntimeError, ValueError) as error:
         if isinstance(error, (ContractError, TruncationError)):
             writing = {**writing, "split": True}
@@ -330,6 +348,8 @@ def _node_finalize(state: ResumeGraphState) -> dict:
         if len(state.get("draft_errors", [])) >= attempts:       # no draft call ever worked
             doc = docstore.read_all_personal().get("summary") or {}
             saved_summary = str(doc.get("summary", "") if isinstance(doc, dict) else doc).strip()
+            if names_excluded_project(saved_summary, snapshot):
+                saved_summary = ""
         summary = saved_summary or fallback_summary(top)
         diagnostics.fallback("summary", f"{'saved' if saved_summary else 'template'} summary used")
 
@@ -408,6 +428,8 @@ def _node_improve(state: ResumeGraphState) -> dict:
             reason = "no_valid_change"
         elif improver.content_hash(pending) in hashes:
             pending, reason = None, "repeated_draft"
+    except BudgetExhausted:
+        raise
     except Exception as error:     # keep the best draft already verified
         diagnostics.partial("draft_revision", f"revision unavailable ({type(error).__name__})")
         reason = "model_unavailable"
@@ -576,11 +598,28 @@ def _cache_key(job_description: str, profile_type: str, target_title: str = "",
     )
 
 
+def preview_match(job_description: str) -> tuple[dict, dict]:
+    """Run the same analysis and evidence matching that resume generation uses."""
+    with diagnostics.run():
+        state = {
+            "job_description": job_description,
+            "profile_type": "fresher",
+            "snapshot": build_snapshot("fresher"),
+            "confirmed": [],
+            "telemetry": {},
+        }
+        for node in (_node_analyze_jd, _node_rag_retrieve, _node_rank_and_match):
+            state.update(node(state))
+        return state["analysis"], state["skill_match"]
+
+
 def optimize_resume(job_description: str, profile_type: str = "fresher",
                     target_title: str = "", confirmed: tuple = ()) -> dict:
     with diagnostics.run():
         confirmed = tuple(sorted(confirmed or ()))
-        key = _cache_key(job_description, profile_type, target_title or "", confirmed)
+        stamp_key = _cache_key(job_description, profile_type, target_title or "", confirmed)
+        snapshot = build_snapshot(profile_type)
+        key = (*stamp_key, snapshot.contract.revision)
         with _cache_lock:
             if key in _cache:
                 diagnostics.cache_hit("optimizer")
@@ -589,6 +628,7 @@ def optimize_resume(job_description: str, profile_type: str = "fresher",
         fallbacks_before = diagnostics.fallback_count()
         final_state = _OPTIMIZER_GRAPH.invoke({
             "job_description": job_description,
+            "snapshot": snapshot,
             "profile_type": profile_type,
             "target_title": target_title or "",
             "confirmed": list(confirmed),
@@ -609,6 +649,7 @@ def optimize_resume(job_description: str, profile_type: str = "fresher",
             name: final_state[name].model_dump()
             for name in ("job", "report") if name in final_state
         }
+        result["context"]["snapshot"] = final_state.get("snapshot") or snapshot
 
         # A result with fallbacks is not cached: the next try can succeed.
         if diagnostics.fallback_count() == fallbacks_before:

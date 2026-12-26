@@ -83,9 +83,9 @@ export default function AchievementsModule() {
 
   }
 
-  async function remove(index: number) {
+  async function remove(id: string) {
     try {
-      await deleteAchievement(index);
+      await deleteAchievement(id);
       load();
       toast.success("Achievement removed.");
     } catch (error) {
@@ -160,8 +160,8 @@ export default function AchievementsModule() {
           />
         ) : (
           <div className="item-grid">
-            {items.map((item, index) => (
-              <article className="item" key={index}>
+            {items.map((item) => (
+              <article className="item" key={item.id}>
                 <div className="item__top">
                   <div>
                     <h3 className="item__title">{item.title}</h3>
@@ -175,7 +175,7 @@ export default function AchievementsModule() {
                     )}
                   </div>
 
-                  <DeleteButton onConfirm={() => remove(index)} />
+                  <DeleteButton onConfirm={() => remove(item.id)} />
                 </div>
 
                 {item.description && (

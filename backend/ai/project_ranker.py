@@ -9,6 +9,7 @@ from backend.ai.llm import generate_json
 from backend.qito import scheduler
 from backend.ai.keyword_guard import has_word
 from backend.ai.matcher import MATCH_STRENGTH, PRIORITY_WEIGHT
+from backend.ai.snapshot import eligible_projects
 from backend.storage import docstore
 
 
@@ -176,11 +177,8 @@ Do not keyword-stuff the project.
 
 
 def load_projects() -> list[dict[str, Any]]:
-    """
-    Load all resume projects.
-    """
-
-    return docstore.read(PROJECTS_FILE)
+    """Load only projects the candidate selected for resume use."""
+    return eligible_projects(docstore.read(PROJECTS_FILE))
 
 
 def score_project(
@@ -302,18 +300,24 @@ def rank_entities(kind: str, job, report, snapshot) -> list[dict]:
                 matched.append(f"{requirement.term or requirement.text} ({match.match_type})")
                 if match.match_type == "direct" and requirement.term:
                     terms.append(requirement.term)
+        saved = record.get("keywords")
+        saved = saved.split(",") if isinstance(saved, str) else saved or []
+        named = {str(word).strip().casefold() for word in saved} if isinstance(saved, list) else set()
+        keywords = [r.term for r in job.requirements
+                    if r.term and r.term.casefold() in named]
         ranked.append({
             "id": entity_id,
             "title": str(record.get("title") or record.get("position") or "").strip(),
             "score": round(100 * points / total),
             "reason": "Supports: " + ", ".join(matched) if matched else "No requirement matched.",
             "matched_skills": terms,
-            "matched_keywords": [],
+            "matched_keywords": keywords,
             "featured": bool(record.get("featured")),
         })
     ranked.sort(
         key=lambda item: (
-            item["score"], len(item["matched_skills"]), item["featured"]
+            item["score"], len(item["matched_skills"]), len(item["matched_keywords"]),
+            item["featured"]
         ),
         reverse=True,
     )

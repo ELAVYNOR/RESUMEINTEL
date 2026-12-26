@@ -10,7 +10,7 @@ from backend.resume.skill_selector import add_confirmed, select_skills
 from backend.resume.recruiter_check import recruiter_check
 from backend.resume.tailor import _JOB_NOUNS, _SENIORITY, headline_problem
 from backend.resume.validator import validate_resume
-from backend.ai.snapshot import build_snapshot
+from backend.ai.snapshot import build_snapshot, restore_certifications
 
 
 SKILL_CATEGORIES = (
@@ -422,6 +422,18 @@ def check_title(title: str, source: str, snapshot, analysis: dict) -> dict:
     return result
 
 
+def check_requested_level(title: str, personal: dict) -> None:
+    held = " ".join(
+        str(item.get("position") or "")
+        for item in personal.get("experience", [])
+        if isinstance(item, dict)
+    )
+    saved = str((personal.get("profile") or {}).get("professional_title") or "")
+    for word in _SENIORITY:
+        if has_word(title, word) and not has_word(f"{held} {saved}", word):
+            raise ValueError(f"The title claims a level you have not held: {word}.")
+
+
 def generate_resume(
     job_description: str,
     confirmed_skills: list[str] | None = None,
@@ -435,12 +447,25 @@ def generate_resume(
     """
 
     personal = load_personal_data()
+    if target_title:
+        check_requested_level(target_title, personal)
     ai_result = optimize_resume(
         job_description,
         profile_type,
         target_title or "",
         tuple(skill for skill in confirmed_skills or [] if isinstance(skill, str)),
     )
+
+    # Keep one run-scoped project selection through generation and PDF review.
+    snapshot = ai_result["context"].get("snapshot") or build_snapshot(profile_type)
+    eligible = set(snapshot.of_type("project"))
+    projects = [p for p in ai_result.get("projects", []) if p.get("id") in eligible]
+    draft = {**ai_result["draft"], "projects": [
+        p for p in ai_result["draft"].get("projects", []) if p.get("id") in eligible]}
+    if "certifications" in draft:
+        draft["certifications"] = restore_certifications(draft["certifications"], snapshot)
+    if len(projects) != len(ai_result.get("projects", [])):
+        diagnostics.override("projects", "unselected project removed")
 
     skill_match = ai_result["skill_match"]
     confirmed_skills = confirmed_skills or []
@@ -474,20 +499,19 @@ def generate_resume(
     confirmed_skills = unique_skills(confirmed_skills)
 
     # The reviewed draft is the source of truth; only confirmed skills are added.
-    draft = ai_result["draft"]
     resume_skills = add_confirmed(draft["skills"], confirmed_skills)
 
     skill_gap_recommendations = build_skill_gap_recommendations(
         missing_skills=missing_list,
         resume_skills=resume_skills,
-        projects=ai_result.get("projects", []),
+        projects=projects,
     )
 
     resume = build_resume(
         personal=personal,
         summary=ai_result["summary"],
         skills=resume_skills,
-        projects=ai_result.get("projects", []),
+        projects=projects,
         draft=draft,
     )
 
@@ -499,14 +523,6 @@ def generate_resume(
     # unless it is empty or a student title that the checked headline improves.
     saved_title = str(resume.header.get("professional_title") or "").strip()
     if target_title:
-        held = " ".join(
-            str(item.get("position") or "")
-            for item in personal.get("experience", [])
-            if isinstance(item, dict)
-        )
-        for word in _SENIORITY:
-            if has_word(target_title, word) and not has_word(f"{held} {saved_title}", word):
-                raise ValueError(f"The title claims a level you have not held: {word}.")
         diagnostics.override("professional_title", "target title requested")
         resume.header["professional_title"] = target_title
     else:
@@ -515,7 +531,6 @@ def generate_resume(
             diagnostics.override("professional_title", "your saved title is kept")
         resume.header["professional_title"] = draft["headline"] or saved_title
 
-    snapshot = build_snapshot(profile_type)
     title_source = ("explicit" if target_title else
                     "saved" if resume.header["professional_title"] == saved_title else "draft")
     title_check = check_title(resume.header["professional_title"], title_source, snapshot,

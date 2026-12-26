@@ -1,6 +1,7 @@
 # backend/ai/strategy.py
 """Stage 3: decide what the resume will contain before any prose is written."""
 from backend.ai import diagnostics
+from backend.ai.budget import BudgetExhausted
 from backend.ai.contracts import RETRIEVAL_ONLY, ResumePlan
 from backend.ai.json_contract import ContractError
 from backend.ai.llm import generate_json
@@ -81,6 +82,8 @@ def build_plan(job, report, snapshot, ranking: list[dict], analysis: dict):
     try:
         answer = generate_json("resume_planning", data=data, max_output_tokens=2500,
                                check=_checker(snapshot))
+    except BudgetExhausted:
+        raise
     except (ContractError, RuntimeError) as error:
         diagnostics.fallback("resume_plan", f"plan built from ranking ({type(error).__name__})")
         answer = default_plan(snapshot, ranking, job.role)

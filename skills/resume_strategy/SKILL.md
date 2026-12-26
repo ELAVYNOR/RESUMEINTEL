@@ -1,7 +1,7 @@
 ---
 name: resume_strategy
 description: Plan one targeted resume before writing it.
-version: "1.0.0"
+version: "1.1.0"
 input_schema: plan_input.v1
 output_schema: plan_output.v1
 ---
@@ -27,7 +27,7 @@ Job analysis, match report, evidence, layout budget, ranked entities.
 Never repeat the same claim in two places. Respect the layout budget and user preferences.
 
 ## Factual constraints
-Select only supplied IDs and skill names.
+Select only supplied IDs and skill names. Use project evidence only from the supplied projects. If none are supplied, plan no projects section.
 
 ## Examples
 Good: A security role leads with the Nmap project and security skills.

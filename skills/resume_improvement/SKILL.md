@@ -1,7 +1,7 @@
 ---
 name: resume_improvement
 description: Apply approved revisions as targeted edits.
-version: "1.1.0"
+version: "1.2.0"
 input_schema: revision_input.v1
 output_schema: revision_output.v1
 ---
@@ -27,7 +27,7 @@ Editable items, review findings, job analysis, evidence, enabled skills and layo
 replace for text, remove for a repeated bullet, reorder for a skills line. No first person, career wishes or buzzwords. No implementation details such as caching or hashing in the summary. The summary may name the internship and best project that appear again below.
 
 ## Factual constraints
-Cite evidence IDs of the same record. Keep names, dates and titles. Never invent or estimate a number or percentage.
+Cite evidence IDs of the same record. Keep names, dates and titles. Never invent or estimate a number or percentage. Never add or restore a project that is not among the editable items.
 
 ## Examples
 Good: Replace one vague bullet with the method named in its record.

@@ -10,6 +10,7 @@ import Input from "../../components/ui/Input";
 import Button from "../../components/ui/Button";
 
 import { useToast } from "../../context/ToastContext";
+import { isWebUrl } from "../../utils/urls";
 
 import {
   getContact,
@@ -35,6 +36,16 @@ export default function ContactModule() {
   }
 
   async function save() {
+    const usesHttpsHost = (value: string, domain: string) => {
+      try {
+        const url = new URL(value);
+        return url.protocol === "https:" &&
+          (url.hostname.toLowerCase() === domain ||
+            url.hostname.toLowerCase().endsWith(`.${domain}`));
+      } catch {
+        return false;
+      }
+    };
 
     if (!contact.email?.trim()) {
       toast.error("Email is required.");
@@ -56,14 +67,15 @@ export default function ContactModule() {
 
     const phone = contact.phone.replace(/\D/g, "");
 
-    if (phone.length !== 10) {
-      toast.error("Phone number must contain exactly 10 digits.");
+    if (phone.length < 8 || phone.length > 15) {
+      toast.error("Enter a phone number with 8 to 15 digits.");
       return;
     }
 
     if (
       contact.github &&
-      !contact.github.startsWith("https://github.com/")
+      !isWebUrl(contact.github) ||
+      contact.github && !usesHttpsHost(contact.github, "github.com")
     ) {
       toast.error("GitHub URL must start with https://github.com/");
       return;
@@ -71,15 +83,15 @@ export default function ContactModule() {
 
     if (
       contact.linkedin &&
-      !contact.linkedin.startsWith("https://www.linkedin.com/")
+      (!isWebUrl(contact.linkedin) || !usesHttpsHost(contact.linkedin, "linkedin.com"))
     ) {
-      toast.error("LinkedIn URL must start with https://www.linkedin.com/");
+      toast.error("Enter a LinkedIn URL such as https://linkedin.com/in/your-name");
       return;
     }
 
     if (
       contact.portfolio &&
-      !/^https?:\/\/.+/.test(contact.portfolio)
+      !isWebUrl(contact.portfolio)
     ) {
       toast.error("Portfolio must be a valid URL.");
       return;
@@ -138,7 +150,7 @@ export default function ContactModule() {
               />
             </Field>
 
-            <Field label="Phone" required hint="10 digits">
+            <Field label="Phone" required hint="8 to 15 digits">
               <Input
                 type="tel"
                 autoComplete="tel"

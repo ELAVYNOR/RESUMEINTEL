@@ -4,6 +4,7 @@ import hashlib
 import unicodedata
 from pathlib import Path
 
+import pypdfium2 as pdfium
 from pypdf import PdfReader
 
 A4_POINTS = (595.3, 841.9)
@@ -22,6 +23,29 @@ def _links(page) -> set:
         action = reference.get_object().get("/A") or {}
         if action.get("/URI"):
             found.add(str(action["/URI"]).rstrip("/").casefold())
+    return found
+
+
+def _linked_text(pdf_file: Path) -> dict:
+    """Map each URL annotation to the text printed inside its clickable area."""
+    areas = []
+    for reference in PdfReader(str(pdf_file)).pages[0].get("/Annots") or []:
+        annotation = reference.get_object()
+        uri = (annotation.get("/A") or {}).get("/URI")
+        if uri:
+            areas.append((str(uri), [float(value) for value in annotation["/Rect"]]))
+
+    found: dict = {}
+    document = pdfium.PdfDocument(str(pdf_file))
+    try:
+        text_page = document[0].get_textpage()
+        for uri, (x1, y1, x2, y2) in areas:
+            found[uri] = found.get(uri, "") + text_page.get_text_bounded(
+                left=min(x1, x2), bottom=min(y1, y2),
+                right=max(x1, x2), top=max(y1, y2))
+        text_page.close()
+    finally:
+        document.close()
     return found
 
 
@@ -54,6 +78,13 @@ def verify(pdf_file: Path, measure: dict, expect_photo: bool = False) -> dict:
     wanted = {u.rstrip("/").casefold() for u in measure.get("links", [])}
     lost = wanted - _links(page)
     add("links", not lost, ", ".join(sorted(lost)) or f"{len(wanted)} link(s)")
+    certificates = measure.get("certificates", [])
+    if certificates:
+        linked = _linked_text(pdf_file)
+        wrong = [item["url"] for item in certificates
+                 if normalize(item["title"]) not in normalize(linked.get(item["url"], ""))]
+        add("certificate_links", not wrong,
+            ", ".join(wrong) or f"{len(certificates)} certificate link(s)")
     add("within_bounds", not measure.get("overflow"), ", ".join(measure.get("overflow", [])[:5]))
     font = measure.get("min_font_pt", 0)
     add("font_legible", font >= MIN_FONT_PT, f"smallest text {font} pt")

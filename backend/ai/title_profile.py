@@ -96,7 +96,7 @@ def build_job_description_from_title(
 
     if len(response) < MIN_JOB_DESCRIPTION_LENGTH:
         raise ValueError(
-            "Gemini did not return a usable job description for this title."
+            "The AI provider did not return a usable job description for this title."
         )
 
     with _CACHE_LOCK:

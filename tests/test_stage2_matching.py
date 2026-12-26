@@ -102,6 +102,11 @@ def test_no_matching_skills(candidate):
     assert result["skill_match"]["missing_skills"] == ["SIEM"]
 
 
+def test_confirmed_skills_must_be_reported_gaps(candidate):
+    with pytest.raises(ValueError, match="must come from the missing-skills list"):
+        ro.optimize_resume(JOBS["backend"], confirmed=("Unrelated Skill",))
+
+
 def test_retrieval_outage_falls_back_to_exact_matching(candidate, monkeypatch):
     def down(*args):
         raise OSError("no model")

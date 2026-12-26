@@ -9,12 +9,12 @@ export const addExperience = async (data: any) =>
   (await axios.post(API, data)).data;
 
 export const updateExperience = async (
-  index: number,
+  id: string,
   data: any
 ) =>
-  (await axios.put(`${API}/${index}`, data)).data;
+  (await axios.put(`${API}/${encodeURIComponent(id)}`, data)).data;
 
 export const deleteExperience = async (
-  index: number
+  id: string
 ) =>
-  (await axios.delete(`${API}/${index}`)).data;
+  (await axios.delete(`${API}/${encodeURIComponent(id)}`)).data;

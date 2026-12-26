@@ -9,12 +9,20 @@ export const addProject = async (data: any) =>
   (await axios.post(API, data)).data;
 
 export const updateProject = async (
-  index: number,
+  id: string,
+  version: string,
   data: any
 ) =>
-  (await axios.put(`${API}/${index}`, data)).data;
+  (await axios.put(`${API}/${id}`, data, { params: { version } })).data;
+
+export const setProjectSelected = async (
+  id: string,
+  enabled: boolean
+) =>
+  (await axios.patch(`${API}/${id}/selection`, { enabled })).data;
 
 export const deleteProject = async (
-  index: number
+  id: string,
+  version: string
 ) =>
-  (await axios.delete(`${API}/${index}`)).data;
+  (await axios.delete(`${API}/${id}`, { params: { version } })).data;

@@ -9,6 +9,7 @@ import json
 from functools import partial
 
 from backend.ai import diagnostics, progress
+from backend.ai.budget import BudgetExhausted
 from backend.ai.ats_score import RUBRIC_VERSION, weighted_score
 from backend.ai.contracts import RETRIEVAL_ONLY, Finding, ReviewReport
 from backend.ai.json_contract import ContractError
@@ -177,6 +178,8 @@ def _ask(task: str, data: dict, check):
     progress.emit(task)
     try:
         answer = generate_json(task, data=data, max_output_tokens=3500, check=check)
+    except BudgetExhausted:
+        raise
     except Exception as error:      # an outage must be visible, never a made-up score
         diagnostics.partial(task, f"review unavailable ({type(error).__name__})")
         progress.emit(task, "failed")

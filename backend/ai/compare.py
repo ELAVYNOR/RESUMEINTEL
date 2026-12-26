@@ -16,6 +16,7 @@ from collections import Counter
 from bs4 import BeautifulSoup
 
 from backend.generator.html_generator import month_year
+from backend.utils.urls import web_url
 
 HEADINGS = {
     "summary": "summary", "internships": "experience", "workexperience": "experience",
@@ -377,6 +378,12 @@ def reconcile(draft: dict, resume, header: dict, html: str, text: str, headings:
             for key in ("github", "live_demo"):
                 if section == "projects" and record.get(key) and record[key] not in hrefs:
                     report.add(section, entity, str(record[key]), "", "missing_link")
+            if section == "certifications":
+                url = web_url(record.get("credential_url"))
+                if url and url not in hrefs:
+                    report.add(section, entity, url, "", "missing_link")
+                for other in hrefs - {url}:
+                    report.add(section, entity, url, str(other), "unsupported_addition")
 
             lines = [" ".join(li.get_text("").split()) for li in nodes[index].find_all("li")]
             left = list(lines)

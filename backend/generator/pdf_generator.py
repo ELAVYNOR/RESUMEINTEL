@@ -103,7 +103,9 @@ _MEASURE = """() => {
     return {
         blocks: all('h1, .title, li, p, .skill-value').map(clean).filter(Boolean),
         headings: all('h2').map(clean),
-        links: all('a[href^="http"]').map(a => a.getAttribute('href')),
+        links: all('a[href^="http"]').map(a => a.href),
+        certificates: all('[data-section="certifications"] a[href]')
+            .map(a => ({ title: clean(a), url: a.href })),
         overflow, min_font_pt: Math.round(font * 10) / 10,
         photo: img ? img.complete && img.naturalWidth > 0 : null,
     };

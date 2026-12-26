@@ -7,12 +7,14 @@ into evidence, so they are never sent to the model.
 import copy
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from backend.ai import diagnostics
 from backend.ai.contracts import CandidateSnapshot, EvidenceRecord
 from backend.storage import docstore
+from backend.utils.urls import clean_links
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 PERSONAL = ROOT_DIR / "data" / "personal"
@@ -44,6 +46,7 @@ class Snapshot:
     entities: dict = field(default_factory=dict)    # id -> {type, record, evidence ids}
     skill_pool: dict = field(default_factory=dict)  # category -> enabled skill names
     budget: dict = field(default_factory=dict)
+    excluded_titles: list = field(default_factory=list)  # never sent to the model
 
     def of_type(self, kind: str) -> list[str]:
         return [key for key, entity in self.entities.items() if entity["type"] == kind]
@@ -59,6 +62,30 @@ class Snapshot:
         return " ".join(e.text for e in self.evidence(entity_id))
 
 
+def restore_certifications(records: list, snapshot: "Snapshot") -> list:
+    """Restore saved certificate records without trusting draft URLs."""
+    free = [snapshot.entities[entity_id]["record"]
+            for entity_id in snapshot.of_type("certification")]
+
+    def facts(record):
+        return {key: value for key, value in record.items() if key != "credential_url"}
+
+    result = []
+    for record in records or []:
+        matches = [saved for saved in free if saved == record] or [
+            saved for saved in free if facts(saved) == facts(record)
+        ]
+        if not matches:
+            continue
+        if any(saved.get("credential_url") != matches[0].get("credential_url")
+               for saved in matches):
+            result.append(facts(record))
+            continue
+        free.remove(matches[0])
+        result.append(copy.deepcopy(matches[0]))
+    return result
+
+
 def _hash(value) -> str:
     text = json.dumps(value, sort_keys=True, default=str, ensure_ascii=False)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:10]
@@ -67,6 +94,8 @@ def _hash(value) -> str:
 def _list(value) -> list[str]:
     if isinstance(value, str):
         value = value.replace("\n", ",").split(",")
+    elif not isinstance(value, list):
+        value = []
     return [str(v).strip() for v in value or [] if str(v).strip()]
 
 
@@ -74,6 +103,40 @@ def _lines(value) -> list[str]:
     if isinstance(value, str):
         value = value.split("\n")
     return [str(v).strip() for v in value or [] if str(v).strip()]
+
+
+MANAGEMENT_FIELDS = ("id", "enabled", "excluded", "version", "eligible")
+
+
+def is_eligible(record) -> bool:
+    """Whether a saved record may be used for a generated resume."""
+    return (isinstance(record, dict) and record.get("enabled", True) is True
+            and record.get("excluded") is not True)
+
+
+def eligible_projects(records) -> list[dict]:
+    """Copies of selected projects without selection or API metadata."""
+    return [{key: copy.deepcopy(value) for key, value in record.items()
+             if key not in MANAGEMENT_FIELDS}
+            for record in records or []
+            if is_eligible(record) and str(record.get("title") or "").strip()]
+
+
+def _title_names(title: str) -> set[str]:
+    full = title.strip().casefold()
+    short = re.split(r"\s+[–—|:-]\s+|:\s+", full)[0].strip()
+    return {name for name in (full, short) if name}
+
+
+def names_excluded_project(text: str, snapshot: "Snapshot") -> bool:
+    """Detect an unselected project title in saved or generated free text."""
+    allowed = set()
+    for entity_id in snapshot.of_type("project"):
+        allowed.update(_title_names(str(snapshot.entities[entity_id]["record"].get("title", ""))))
+    lowered = str(text or "").casefold()
+    return any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", lowered)
+               for title in snapshot.excluded_titles
+               for name in _title_names(title) - allowed)
 
 
 def enabled_skills(raw: dict) -> dict:
@@ -117,6 +180,8 @@ def _record_fields(kind: str, record: dict):
         yield "title", str(record.get("title", "")), technologies, None
         for i, line in enumerate(_lines(record.get("highlights"))):
             yield f"highlights.{i}", line, technologies, None
+        for i, line in enumerate(_lines(record.get("description"))):
+            yield f"description.{i}", line, technologies, None
         for i, line in enumerate(_lines(record.get("metrics"))):
             yield f"metrics.{i}", line, technologies, line
         if record.get("architecture"):
@@ -140,7 +205,8 @@ def _record_fields(kind: str, record: dict):
 def build_snapshot(profile_type: str = "fresher") -> Snapshot:
     """Read the current user's records once. Excluded records are left out."""
     personal = docstore.read_all_personal()
-    projects = docstore.read(PROJECTS_FILE) or []
+    saved_projects = docstore.read(PROJECTS_FILE) or []
+    projects = [clean_links(record) for record in eligible_projects(saved_projects)]
     preferences = docstore.read(PERSONAL / "preferences.json") or {}
     pool = enabled_skills(personal.get("skills") or {})
 
@@ -164,10 +230,7 @@ def build_snapshot(profile_type: str = "fresher") -> Snapshot:
               "achievement": personal.get("achievements")}
     for kind, records in groups.items():
         for record in records or []:
-            if (not isinstance(record, dict) or record.get("enabled", True) is not True
-                    or record.get("excluded") is True):
-                continue
-            if kind == "project" and not str(record.get("title") or "").strip():
+            if not is_eligible(record):
                 continue
             base = f"{kind}-{_hash([record.get(n) for n in IDENTITY[kind]])}"
             entity_id, copy_number = base, 2
@@ -190,7 +253,7 @@ def build_snapshot(profile_type: str = "fresher") -> Snapshot:
         add("profile", "profile", safe,
             ((k, f"{k.replace('_', ' ')}: {v}", [], None) for k, v in safe.items()))
 
-    revision = _hash([personal, projects, preferences])
+    revision = _hash([personal, saved_projects, preferences])
     contract = CandidateSnapshot(
         run_id=diagnostics.run_id(), provenance="snapshot", status="optimized",
         user_scope=docstore.user_tag(), revision=revision, profile_type=profile_type,
@@ -200,4 +263,6 @@ def build_snapshot(profile_type: str = "fresher") -> Snapshot:
     if not has_experience and not any(e["type"] == "project" for e in entities.values()):
         # A thin profile gets a shorter summary instead of filler.
         budget["summary_min_words"] = min(budget["summary_min_words"], 12)
-    return Snapshot(contract, entities, pool, budget)
+    excluded = [str(record.get("title") or "").strip() for record in saved_projects
+                if isinstance(record, dict) and not is_eligible(record)]
+    return Snapshot(contract, entities, pool, budget, [title for title in excluded if title])
