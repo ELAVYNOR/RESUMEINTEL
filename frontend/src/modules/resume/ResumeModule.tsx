@@ -286,6 +286,8 @@ export default function ResumeModule() {
         : mode === "title"
           ? { ...common, title: title.trim(), level }
           : { ...common, job_description: jobDescription };
+        ? { ...common, title: title.trim(), level }
+        : { ...common, job_description: jobDescription };
 
     try {
       const run = await startRun(mode, payload, `${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -419,6 +421,19 @@ export default function ResumeModule() {
           <div className="gen-group">
             <span>Profile type</span>
             <div role="tablist" aria-label="Resume type">
+        }
+        footer={
+          <>
+            <Toggle
+              checked={highlight}
+              onChange={(e) => setHighlight(e.target.checked)}
+            >
+              Bold the job keywords in the resume
+            </Toggle>
+
+            <span style={{ flex: 1 }} />
+
+            <div className="segmented" role="tablist" aria-label="Resume type">
               {(["fresher", "experienced"] as ProfileType[]).map((type) => (
                 <button key={type} type="button" role="tab" aria-selected={profileType === type} onClick={() => chooseProfileType(type)}>
                   {type === "fresher" ? <User size={15} /> : <Briefcase size={15} />}
