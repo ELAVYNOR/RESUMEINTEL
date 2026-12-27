@@ -1,16 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import {
-  AlignLeft,
-  Check,
-  Download,
-  FileText,
-  Info,
-  KeyRound,
-  Pencil,
-  Sparkles,
-  Star,
-  Type,
+  AlignLeft, ArrowRight, Box, Briefcase, Check, CircleCheck, CircleMinus, CodeXml,
+  Cloud, Database, Download, FileText, Info, KeyRound, Layers, Pencil, RefreshCw, Sparkles, Star,
+  Trophy, TriangleAlert, Type, User,
 } from "lucide-react";
 
 import {
@@ -24,10 +17,6 @@ import { cancelRun, getRun, startRun, type RunEvent, type QitoMetrics } from "..
 import { mergeEvents } from "../../utils/progress";
 import ReviewPanel from "../../components/ReviewPanel";
 
-import Container from "../../components/ui/Container";
-import SectionHeader from "../../components/ui/SectionHeader";
-import Card from "../../components/ui/Card";
-import Field from "../../components/ui/Field";
 import TextArea from "../../components/ui/TextArea";
 import Input from "../../components/ui/Input";
 import Select from "../../components/ui/Select";
@@ -35,10 +24,12 @@ import Button from "../../components/ui/Button";
 import Chip from "../../components/ui/Chip";
 import Ring from "../../components/ui/Ring";
 import Toggle from "../../components/ui/Toggle";
+import { CardHead, PageHead } from "../../components/PageKit";
 import "../../components/apikeys.css";
 import ApiKeysDialog from "../../components/ApiKeysDialog";
 import ResumePreview from "../../components/ResumePreview";
 import RecruiterCheck from "../../components/RecruiterCheck";
+import "./generator.css";
 import { useToast } from "../../context/ToastContext";
 
 const ROLE_SUGGESTIONS = [
@@ -88,6 +79,15 @@ function runStorage(value?: string | null): string | null {
   return null;
 }
 
+const MODES = {
+  jd: ["Job description mode", "Paste the full job description and we'll tailor your resume by matching skills, keywords and experience."],
+  title: ["Job title mode", "Enter or pick a role. A job description is written for it and your resume is tailored to that."],
+  default: ["Default resume mode", "A general-purpose resume that is not tailored to any job: a short summary, your strongest skills, your experience and your top 3 projects."],
+} as const;
+
+const count = (reports: number | undefined, value: number | undefined) =>
+  reports ? (value ?? 0).toLocaleString() : "Unavailable";
+
 function scoreTone(value: number): "ok" | "accent" | "danger" {
   if (value >= 80) return "ok";
   if (value >= 60) return "accent";
@@ -96,7 +96,6 @@ function scoreTone(value: number): "ok" | "accent" | "danger" {
 
 export default function ResumeModule() {
   const toast = useToast();
-
   const [jobDescription, setJobDescription] = useState("");
   const [result, setResult] = useState<any>(null);
   const [loading, setLoading] = useState(false);
@@ -106,9 +105,7 @@ export default function ResumeModule() {
   const [highlight, setHighlight] = useState(true);
   const [profileType, setProfileType] = useState<ProfileType>(() => {
     try {
-      return localStorage.getItem("resumeai.profileType") === "experienced"
-        ? "experienced"
-        : "fresher";
+      return localStorage.getItem("resumeai.profileType") === "experienced" ? "experienced" : "fresher";
     } catch {
       return "fresher";
     }
@@ -158,7 +155,11 @@ export default function ResumeModule() {
     getProviders()
       .then((status) => {
         setProviders(status);
-        setProvider((current) => (localStorage.getItem("resumeai.provider") && status[current]?.available ? current : status.default));
+        setProvider((current) =>
+          localStorage.getItem("resumeai.provider") && status[current]?.available
+            ? current
+            : status.default
+        );
       })
       .catch(() => setProviders(null));
   }
@@ -174,7 +175,6 @@ export default function ResumeModule() {
     };
   }, []);
 
-  // Editing the inputs makes the shown files out of date.
   useEffect(() => {
     setStale(true);
   }, [jobDescription, title, level, mode, highlight, profileType, provider]);
@@ -192,7 +192,6 @@ export default function ResumeModule() {
     );
   }
 
-  // Poll one run until it ends. Events are ordered by sequence number.
   async function follow(id: string) {
     busy.current = true;
     setLoading(true);
@@ -211,7 +210,7 @@ export default function ResumeModule() {
         if (!current()) break;
         setQito(view.qito ?? null);
         setCanceling(view.status === "canceling");
-        const fresh = view.events.filter((e) => e.sequence > last);
+        const fresh = view.events.filter((event) => event.sequence > last);
         if (fresh.length) {
           last = Math.max(...fresh.map((event) => event.sequence));
           setEvents((all) => mergeEvents(all, fresh, id));
@@ -220,7 +219,7 @@ export default function ResumeModule() {
           if (view.result) {
             setResult(view.result);
             setStale(false);
-            setVersion((v) => v + 1);
+            setVersion((value) => value + 1);
             toast.success("Resume generated.");
           } else if (view.status === "canceled") {
             toast.info("Generation canceled.");
@@ -229,10 +228,10 @@ export default function ResumeModule() {
           }
           break;
         }
-      } catch (err) {
-        console.error(err);
+      } catch (error) {
+        console.error(error);
         errors += 1;
-        const gone = axios.isAxiosError(err) && err.response?.status === 404;
+        const gone = axios.isAxiosError(error) && error.response?.status === 404;
         if (gone || errors >= 10) {
           toast.error("Lost the connection to this generation.");
           break;
@@ -254,19 +253,16 @@ export default function ResumeModule() {
     try {
       const view = await cancelRun(runId);
       setCanceling(view.status === "canceling");
-    } catch (err) {
-      console.error(err);
+    } catch (error) {
+      console.error(error);
       toast.error("Unable to cancel.");
     }
   }
 
   const providerName = provider === "openrouter" ? "OpenRouter" : provider === "meta" ? "Meta" : "Gemini";
 
-  // Bring the results into view after each successful generation.
   useEffect(() => {
-    if (version > 0) {
-      resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
+    if (version > 0) resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [version]);
 
   async function generate() {
@@ -274,13 +270,11 @@ export default function ResumeModule() {
       toast.info("Enter a job title first.");
       return;
     }
-
     if (providers && !providers[provider].available) {
       toast.info(`Add your ${providerName} API key to generate a resume.`);
       setKeysOpen(true);
       return;
     }
-
     if (busy.current) return;
     busy.current = true;
     setLoading(true);
@@ -290,25 +284,24 @@ export default function ResumeModule() {
       mode === "default"
         ? common
         : mode === "title"
-        ? { ...common, title: title.trim(), level }
-        : { ...common, job_description: jobDescription };
+          ? { ...common, title: title.trim(), level }
+          : { ...common, job_description: jobDescription };
 
     try {
       const run = await startRun(mode, payload, `${Date.now()}-${Math.random().toString(36).slice(2)}`);
       runStorage(run.run_id);
       await follow(run.run_id);
-    } catch (err) {
-      console.error(err);
+    } catch (error) {
+      console.error(error);
       busy.current = false;
       setLoading(false);
-      if (axios.isAxiosError(err)) fail(err.response?.status, err.response?.data?.detail);
+      if (axios.isAxiosError(error)) fail(error.response?.status, error.response?.data?.detail);
       else fail(undefined, null);
     }
   }
 
   function editGeneratedJobDescription() {
     if (!result?.generated_job_description) return;
-
     setJobDescription(result.generated_job_description);
     setMode("jd");
     window.scrollTo({ top: 0, behavior: "smooth" });
@@ -316,105 +309,130 @@ export default function ResumeModule() {
 
   function downloadPDF() {
     if (!result?.pdf) return;
-
-    window.open(
-      `/${String(result.pdf).replace(/\\/g, "/").replace(/^\/+/, "")}`,
-      "_blank"
-    );
+    window.open(`/${String(result.pdf).replace(/\\/g, "/").replace(/^\/+/, "")}`, "_blank");
   }
 
   function downloadPhotoPDF() {
     if (!result?.photo_pdf) return;
-
-    window.open(
-      `/${String(result.photo_pdf).replace(/\\/g, "/").replace(/^\/+/, "")}`,
-      "_blank"
-    );
+    window.open(`/${String(result.photo_pdf).replace(/\\/g, "/").replace(/^\/+/, "")}`, "_blank");
   }
 
   const ready = Boolean(result?.validation?.valid);
   const missingFields: string[] = result?.validation?.missing ?? [];
+  const traced = Boolean(qito && (qito.dispatches > 0 || qito.trace.length > 0));
+  const stat = (value: number | undefined) => (qito ? value ?? 0 : "—");
+  const estimate = (value: number | undefined) =>
+    traced ? (value ?? 0).toLocaleString() : "Not available";
+  const tiles = [
+    [Layers, stat(qito?.dispatches), "API dispatches traced", "violet"],
+    [Database, stat(qito?.cache_hits), "validated cache hits", "green"],
+    [RefreshCw, stat(qito?.retries), "retries", "amber"],
+    [TriangleAlert, stat(qito?.failures), "failed attempts", "red"],
+    [CircleCheck, stat(qito?.semantic_passes), "semantic passes", "green"],
+    [Layers, stat(qito?.semantic_fallbacks), "full-context fallbacks", "amber"],
+  ] as const;
+  const accounting: [string, string][] = [
+    ["Estimated input (before optimization)", estimate(qito?.before)],
+    ["Estimated input (after optimization)", estimate(qito?.after)],
+    ["Estimated text tokens saved", estimate(qito ? qito.before - qito.after : 0)],
+    ["Provider-reported input tokens", count(qito?.input_reports, qito?.input)],
+    ["Provider-reported output tokens", count(qito?.output_reports, qito?.output)],
+    ["Provider-reported total tokens", count(qito?.total_reports, qito?.total)],
+    ["Provider-reported reasoning tokens", count(qito?.reasoning_reports, qito?.reasoning)],
+    ["Usage reports (input / output)", qito ? `${qito.input_reports} / ${qito.output_reports} of ${qito.dispatches}` : "Not available"],
+    ["Without QITO (actual total)", "Not benchmarked"],
+    ["Overall token savings", "Not measured"],
+    ["Timings (end-to-end)", result?.seconds ? `${result.seconds} s` : "Not available"],
+  ];
 
   return (
-    <Container>
-      <SectionHeader
-        title="Resume generator"
-        subtitle="Paste a job description, pick a role, or generate a default resume for general use."
-      />
+    <div className="pg pg-gen">
+      <PageHead icon={Layers} title="Resume generator" text="Paste a job description, pick a role, or generate a default resume for general use." />
 
-      <div className={`workspace${result ? "" : " workspace--solo"}`}>
-        <div className="workspace__controls">
-      <Card
-        title={
-          mode === "jd"
-            ? "Job description"
-            : mode === "title"
-            ? "Job title"
-            : "Default resume"
-        }
-        action={
-          <div className="segmented" role="tablist" aria-label="Input type">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "jd"}
-              onClick={() => setMode("jd")}
-            >
-              <AlignLeft size={16} />
-              Paste job description
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "title"}
-              onClick={() => setMode("title")}
-            >
-              <Type size={16} />
-              Enter job title
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "default"}
-              onClick={() => setMode("default")}
-            >
-              <Star size={16} />
-              Default resume
-            </button>
-          </div>
-        }
-        footer={
-          <>
-            <Toggle
-              checked={highlight}
-              onChange={(e) => setHighlight(e.target.checked)}
-            >
-              Bold the job keywords in the resume
-            </Toggle>
-
-            <span style={{ flex: 1 }} />
-
-            <div className="segmented" role="tablist" aria-label="Resume type">
-              {(["fresher", "experienced"] as ProfileType[]).map((type) => (
-                <button
-                  key={type}
-                  type="button"
-                  role="tab"
-                  aria-selected={profileType === type}
-                  onClick={() => chooseProfileType(type)}
-                >
-                  {type === "fresher" ? "Fresher" : "Experienced"}
+      <section className="pg-card gen-card">
+        <CardHead icon={Layers} title="Generate your resume" />
+        <div className="gen-input">
+          <div>
+            <div className="gen-modes" role="tablist" aria-label="Input type">
+              {([["jd", AlignLeft, "Paste job description"], ["title", Type, "Enter job title"], ["default", Star, "Default resume"]] as const).map(([key, Icon, label]) => (
+                <button key={key} type="button" role="tab" aria-selected={mode === key} onClick={() => setMode(key)}>
+                  <Icon size={17} />
+                  {label}
                 </button>
               ))}
             </div>
 
-            <div className="segmented" role="tablist" aria-label="AI provider">
+            {mode === "default" ? (
+              <p className="gen-note">Nothing to fill in. Click the generate button below.</p>
+            ) : mode === "jd" ? (
+              <TextArea
+                rows={4}
+                aria-label="Job description"
+                value={jobDescription}
+                onChange={(event) => setJobDescription(event.target.value)}
+                placeholder="Paste the job description here..."
+              />
+            ) : (
+              <div className="gen-title">
+                <div className="gen-title__row">
+                  <Input
+                    aria-label="Job title"
+                    value={title}
+                    onChange={(event) => setTitle(event.target.value)}
+                    placeholder="e.g. Backend Developer, Full Stack Developer, AEM Developer"
+                    maxLength={80}
+                  />
+                  <Select aria-label="Experience level" value={level} onChange={(event) => setLevel(event.target.value as ResumeLevel)}>
+                    <option value="Fresher">Fresher</option>
+                    <option value="Junior">Junior (0-2 years)</option>
+                  </Select>
+                </div>
+                <div className="chip-picker">
+                  {ROLE_SUGGESTIONS.map((role) => (
+                    <button
+                      key={role}
+                      type="button"
+                      className={title === role ? "chip chip--accent" : "chip"}
+                      onClick={() => setTitle(role)}
+                    >
+                      {title === role && <Check size={14} />}
+                      {role}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+          <div className="gen-info">
+            <Info size={24} />
+            <div>
+              <strong>{MODES[mode][0]}</strong>
+              <p>{MODES[mode][1]}</p>
+            </div>
+          </div>
+        </div>
+
+        <div className="gen-options">
+          <Toggle checked={highlight} onChange={(event) => setHighlight(event.target.checked)}>
+            Bold the job keywords in the resume
+          </Toggle>
+          <div className="gen-group">
+            <span>Profile type</span>
+            <div role="tablist" aria-label="Resume type">
+              {(["fresher", "experienced"] as ProfileType[]).map((type) => (
+                <button key={type} type="button" role="tab" aria-selected={profileType === type} onClick={() => chooseProfileType(type)}>
+                  {type === "fresher" ? <User size={15} /> : <Briefcase size={15} />}
+                  {type === "fresher" ? "Fresher" : "Experienced"}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="gen-group">
+            <span>AI provider</span>
+            <div role="tablist" aria-label="AI provider">
               {(["gemini", "meta", "openrouter"] as Provider[]).map((name) => {
                 const info = providers?.[name];
                 const missing = providers !== null && !info?.available;
-
                 return (
                   <button
                     key={name}
@@ -434,100 +452,35 @@ export default function ResumeModule() {
                 );
               })}
             </div>
-
-            <Button
-              size="lg"
-              icon={<Sparkles size={18} />}
-              onClick={generate}
-              loading={loading}
-            >
+          </div>
+          <div className="gen-actions">
+            <Button icon={<Sparkles size={16} />} onClick={generate} loading={loading}>
               {loading ? "Generating…" : `Generate with ${providerName}`}
             </Button>
-          </>
-        }
-      >
-        {mode === "default" ? (
-          <div className="stack">
-            <p className="prose">
-              A general-purpose resume you can use anywhere, with no edits.
-              It is not tailored to any job. It uses a short summary written from your details,
-              your strongest technical skills, your experience and your top
-              3 projects.
-            </p>
-            <p className="muted">
-              Nothing to fill in. Click the generate button below.
-            </p>
+            <Button variant="secondary" icon={<KeyRound size={15} />} onClick={() => setKeysOpen(true)}>
+              API keys
+            </Button>
           </div>
-        ) : mode === "jd" ? (
-          <Field label="Job description" hint="Paste the full posting for the best match.">
-            <TextArea
-              rows={10}
-              value={jobDescription}
-              onChange={(e) => setJobDescription(e.target.value)}
-              placeholder="Paste the complete job description here..."
-            />
-          </Field>
-        ) : (
-          <div className="form-grid">
-            <Field label="Job title" wide>
-              <Input
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g. Backend Developer, Full Stack Developer, AEM Developer"
-                maxLength={80}
-              />
-            </Field>
+        </div>
+      </section>
 
-            <div className="span-2">
-              <div className="label" style={{ marginBottom: 8 }}>
-                Popular roles
-              </div>
-
-              <div className="chip-picker">
-                {ROLE_SUGGESTIONS.map((role) => (
-                  <button
-                    key={role}
-                    type="button"
-                    className={title === role ? "chip chip--accent" : "chip"}
-                    onClick={() => setTitle(role)}
-                  >
-                    {title === role && <Check size={14} />}
-                    {role}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <Field label="Experience level">
-              <Select
-                value={level}
-                onChange={(e) => setLevel(e.target.value as ResumeLevel)}
-              >
-                <option value="Fresher">Fresher</option>
-                <option value="Junior">Junior (0-2 years)</option>
-              </Select>
-            </Field>
-          </div>
-        )}
-
-      </Card>
       {loading && (
         <div className="gen-progress" aria-live="polite">
           <ol>
-            {events.map((e) => (
+            {events.map((event) => (
               <li
-                key={e.task_id ?? `${e.stage}:${e.revision}`}
-                className={e.state === "done" ? "is-done" : "is-active"}
+                key={event.task_id ?? `${event.stage}:${event.revision}`}
+                className={event.state === "done" ? "is-done" : "is-active"}
               >
                 <span aria-hidden="true">
-                  {e.state === "done" ? "✓" : e.state === "failed" || e.state === "cancelled" ? "✕" : "◌"}
+                  {event.state === "done" ? "✓" : event.state === "failed" || event.state === "cancelled" ? "✕" : "◌"}
                 </span>
-                {STAGES[e.stage] ?? e.stage.replace(/_/g, " ")}
-                {e.revision ? ` (revision ${e.revision})` : ""}
-                {(e.attempt ?? 1) > 1 ? ` · pass ${e.attempt}` : ""}
-                {e.state === "queued" ? " queued" : ""}
-                {e.state === "failed" ? " unavailable" : ""}
-                {e.state === "cancelled" ? " canceled" : ""}
+                {STAGES[event.stage] ?? event.stage.replace(/_/g, " ")}
+                {event.revision ? ` (revision ${event.revision})` : ""}
+                {(event.attempt ?? 1) > 1 ? ` · pass ${event.attempt}` : ""}
+                {event.state === "queued" ? " queued" : ""}
+                {event.state === "failed" ? " unavailable" : ""}
+                {event.state === "cancelled" ? " canceled" : ""}
               </li>
             ))}
           </ol>
@@ -537,305 +490,239 @@ export default function ResumeModule() {
           </Button>
         </div>
       )}
-      <section className="gen-progress" aria-live="polite">
-        <strong>QITO · API optimization</strong>
-        <p>{qito?.dispatches ? `${qito.dispatches} API dispatches traced` : "Waiting for API activity"}</p>
-        {qito && <>
-          <p>Validated cache hits: {qito.cache_hits ?? 0}</p><p>Retried attempts: {qito.retries ?? 0} · Failed attempts: {qito.failures ?? 0}</p><p>Semantic passes: {qito.semantic_passes ?? 0} · Full-context fallbacks: {qito.semantic_fallbacks ?? 0}</p>
-        </>}
-        {qito && (qito.dispatches > 0 || qito.trace.length > 0) && <>
-          <p>Without prompt compression (estimated text input): {qito.before.toLocaleString()}</p>
-          <p>With prompt compression (estimated text input): {qito.after.toLocaleString()}</p>
-          <p>Estimated text tokens saved: {(qito.before - qito.after).toLocaleString()}</p>
-          <p>Provider-reported input: {qito.input_reports ? qito.input.toLocaleString() : "Unavailable"} ({qito.input_reports}/{qito.dispatches} reports)</p>
-          <p>Provider-reported output: {qito.output_reports ? qito.output.toLocaleString() : "Unavailable"} ({qito.output_reports}/{qito.dispatches} reports)</p>
-          <p>Actual total tokens: {qito.total_reports ? qito.total?.toLocaleString() : "Unavailable"} ({qito.total_reports ?? 0}/{qito.dispatches} reports)</p>
-          <p>Reported reasoning tokens: {qito.reasoning_reports ? qito.reasoning?.toLocaleString() : "Unavailable"} ({qito.reasoning_reports ?? 0}/{qito.dispatches} reports; not added to total)</p>
-          <p>Without QITO (actual total): Not benchmarked</p>
-          <p>Overall token savings: Not measured</p>
-          <small>Estimates exclude images and provider overhead. No unoptimized API call is made. Retries are included; missing usage is not zero.</small>
-          <details><summary>Live request trace</summary>
-            <ol>{qito.trace.map((event, index) => <li key={index}>
-              {event.provider} · {event.kind === "retry" || event.kind === "failure" ? `${event.kind}: ${event.task} attempt ${event.attempt} (${event.kind_of_failure}${event.status ? `, HTTP ${event.status}` : ""})` : event.kind === "dispatch" ? `${event.task}: ${event.before} → ${event.after} estimated` : event.kind === "usage" ? `reported input ${event.input ?? "unknown"}, output ${event.output ?? "unknown"}, total ${event.total ?? "unknown"}, reasoning ${event.reasoning ?? "unknown"}${event.model ? ` · ${event.model}` : ""}` : `${event.kind} · ${event.task ?? ""}`}
-            </li>)}</ol>
-          </details>
-        </>}
-      </section>
-      <div className="keys-row">
-        <Button variant="secondary" size="sm" icon={<KeyRound size={14} />} onClick={() => setKeysOpen(true)}>
-          API keys
-        </Button>
-      </div>
-      <ApiKeysDialog open={keysOpen} onClose={() => setKeysOpen(false)} onChanged={refreshProviders} />
+
+      <section className="pg-card gen-qito" aria-live="polite">
+        <div className="gen-qito__top">
+          <div>
+            <CardHead icon={Layers} title="QITO · API optimization" text="Token compression, request optimization and cached responses." />
+            <ol className="gen-flow">
+              {([[FileText, "Prompt composition"], [Layers, "QITO optimization"], [Cloud, "Provider dispatch"], [CircleCheck, "Validated response/cache"]] as const).map(([Icon, label], index) => (
+                <li key={label}>
+                  {index > 0 && <ArrowRight size={20} aria-hidden="true" />}
+                  <span><Icon size={28} />{label}</span>
+                </li>
+              ))}
+            </ol>
+          </div>
+          <div className="gen-stats">
+            {tiles.map(([Icon, value, label, tone]) => (
+              <div key={label} data-tone={tone}>
+                <Icon size={22} />
+                <span><b>{value}</b>{label}</span>
+              </div>
+            ))}
+          </div>
+          <div className="gen-tokens">
+            <strong><Layers size={15} />Token accounting</strong>
+            <dl>
+              {accounting.map(([label, value]) => (
+                <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+              ))}
+            </dl>
+          </div>
         </div>
+        <details className="gen-details">
+          <summary>Live request trace</summary>
+          {qito && traced ? (
+            <ol>
+              {qito.trace.map((event, index) => (
+                <li key={index}>
+                  {event.provider} · {event.kind === "retry" || event.kind === "failure"
+                    ? `${event.kind}: ${event.task} attempt ${event.attempt} (${event.kind_of_failure}${event.status ? `, HTTP ${event.status}` : ""})`
+                    : event.kind === "dispatch"
+                      ? `${event.task}: ${event.before} → ${event.after} estimated`
+                      : event.kind === "usage"
+                        ? `reported input ${event.input ?? "unknown"}, output ${event.output ?? "unknown"}, total ${event.total ?? "unknown"}, reasoning ${event.reasoning ?? "unknown"}${event.model ? ` · ${event.model}` : ""}`
+                        : `${event.kind} · ${event.task ?? ""}`}
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p>Waiting for API activity</p>
+          )}
+        </details>
+        <p className="gen-small"><Info size={14} />Estimates exclude images and provider overhead. No unoptimized API call is made. Retries are included; missing usage is not zero.</p>
+      </section>
+
+      <ApiKeysDialog open={keysOpen} onClose={() => setKeysOpen(false)} onChanged={refreshProviders} />
 
       {result ? (
-        <div className="workspace__results">
-          <div ref={resultsRef} className="stack section-gap" style={{ scrollMarginTop: 84 }}>
-          <h2 className="section-title">Your results</h2>
+        <div ref={resultsRef} className="gen-results" style={{ scrollMarginTop: 84 }}>
+          <h2>Your results</h2>
           {stale && (
             <p className="label" role="status">
               Inputs changed after this resume was made. Generate again to update the files.
             </p>
           )}
 
-          <Card
-            title="ATS analysis"
-            action={
-              ready ? (
-                <span className="badge badge--ok">
-                  <Check size={14} />
-                  Resume ready
-                </span>
-              ) : (
-                <span className="badge badge--warn">
-                  <Info size={14} />
-                  Needs information
-                </span>
-              )
-            }
-          >
-            <div className="score-row">
-              {[
-                { label: "PDF keyword match", value: result.ats_score },
-                { label: "Skill score", value: result.skill_score },
-                { label: "Project score", value: result.project_score },
-              ].filter((score) => score.value != null).map((score) => {
-                const numeric = Number(score.value);
-
-                return (
-                  <div className="score" key={score.label}>
-                    <Ring
-                      small
-                      size={112}
-                      stroke={9}
-                      value={numeric}
-                      tone={scoreTone(numeric)}
-                    />
-                    <span className="score__label">{score.label}</span>
-                  </div>
-                );
-              })}
-            </div>
-
-            {result.ai_status === "fallback" && (
-              <p className="label" role="status" style={{ marginTop: 16 }}>
-                Some parts did not come from the AI:{" "}
-                {result.diagnostics?.fallbacks
-                  ?.map((item: { stage: string; reason: string }) =>
-                    `${item.stage.replace(/_/g, " ")} (${item.reason})`)
-                  .join(", ")}
-              </p>
-            )}
-
-            <RecruiterCheck data={result.recruiter_check} />
-
-            {result.provider && (
-              <p className="label" style={{ marginTop: 16 }}>
-                Generated with {result.provider === "openrouter" ? "OpenRouter" : result.provider === "meta" ? "Meta" : "Gemini"}
-                {result.model ? ` (${result.model})` : ""}
-                {result.seconds ? ` in ${result.seconds} s` : ""}
-              </p>
-            )}
-
-            {!ready && missingFields.length > 0 && (
-              <div style={{ marginTop: 24 }}>
-                <p className="label" style={{ marginBottom: 8 }}>
-                  Please complete these fields:
+          <section className="pg-card gen-ats">
+            <div>
+              <CardHead icon={FileText} title="ATS analysis">
+                {ready ? (
+                  <span className="badge badge--ok"><Check size={14} />Resume ready</span>
+                ) : (
+                  <span className="badge badge--warn"><Info size={14} />Needs information</span>
+                )}
+              </CardHead>
+              <div className="gen-rings">
+                {[
+                  { label: "PDF keyword match", value: result.ats_score },
+                  { label: "Skill score", value: result.skill_score },
+                  { label: "Project score", value: result.project_score },
+                ].filter((score) => score.value != null).map((score) => {
+                  const numeric = Number(score.value);
+                  return (
+                    <div key={score.label}>
+                      <Ring small size={88} stroke={8} value={numeric} tone={scoreTone(numeric)} />
+                      <span>{score.label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+              {result.provider && (
+                <p className="gen-small">
+                  Generated with {result.provider === "openrouter" ? "OpenRouter" : result.provider === "meta" ? "Meta" : "Gemini"}
+                  {result.model ? ` (${result.model})` : ""}
+                  {result.seconds ? ` in ${result.seconds} s` : ""}
                 </p>
-
-                <div className="chips">
+              )}
+              {result.ai_status === "fallback" && (
+                <p className="gen-small" role="status">
+                  Some parts did not come from the AI:{" "}
+                  {result.diagnostics?.fallbacks
+                    ?.map((item: { stage: string; reason: string }) =>
+                      `${item.stage.replace(/_/g, " ")} (${item.reason})`)
+                    .join(", ")}
+                </p>
+              )}
+              {!ready && missingFields.length > 0 && (
+                <div className="gen-chips">
+                  <span className="label">Please complete these fields:</span>
                   {missingFields.map((field: string) => (
-                    <Chip key={field} tone="warn">
-                      {field}
-                    </Chip>
+                    <Chip key={field} tone="warn">{field}</Chip>
                   ))}
                 </div>
-              </div>
-            )}
-          </Card>
+              )}
+            </div>
+            <RecruiterCheck data={result.recruiter_check} />
+          </section>
 
           <ReviewPanel result={result} />
 
-          <div className="result-grid">
-            <Card
-              title="Matched skills"
-              description="Skills from your profile that the job asks for."
-            >
+          <div className="gen-row gen-row--3">
+            <section className="pg-card">
+              <CardHead icon={CodeXml} title="Matched skills" />
               {skillMatch?.matching_skills?.length > 0 ? (
-                <div className="chips">
+                <div className="gen-chips">
                   {skillMatch.matching_skills.map((skill: string) => (
-                    <Chip key={skill} tone="ok">
-                      {skill}
-                    </Chip>
+                    <Chip key={skill} tone="ok">{skill}<Check size={12} /></Chip>
                   ))}
                 </div>
               ) : (
                 <p className="muted">No matching skills found.</p>
               )}
-            </Card>
-
-            <Card
-              title="Missing skills"
-              description="Asked for by the job but not on your profile."
-            >
+            </section>
+            <section className="pg-card">
+              <CardHead icon={CircleMinus} title="Missing skills" />
               {skillMatch?.missing_skills?.length > 0 ? (
-                <div className="chips">
+                <div className="gen-chips">
                   {skillMatch.missing_skills.map((skill: string) => (
-                    <Chip key={skill} tone="warn">
-                      {skill}
-                    </Chip>
+                    <Chip key={skill} tone="warn">{skill}</Chip>
                   ))}
                 </div>
               ) : (
-                <p className="muted">Nothing missing. Great match.</p>
+                <p className="gen-good"><CircleCheck size={18} />Nothing missing. Great match.</p>
               )}
-            </Card>
-
-            <Card title="AI recommendations">
+            </section>
+            <section className="pg-card">
+              <CardHead icon={Sparkles} title="AI recommendations" />
               {skillMatch?.recommendations?.length > 0 ? (
-                <ul className="bullets">
-                  {skillMatch.recommendations.map(
-                    (item: string, index: number) => (
-                      <li key={index}>{item}</li>
-                    )
-                  )}
+                <ul className="gen-list">
+                  {skillMatch.recommendations.map((item: string, index: number) => (
+                    <li key={index}>{item}</li>
+                  ))}
                 </ul>
               ) : (
                 <p className="muted">No recommendations for this job.</p>
               )}
-            </Card>
+            </section>
+          </div>
 
-            <Card
-              title="Top ranked projects"
-              description="The projects used on your resume."
-            >
+          <div className="gen-row gen-row--2">
+            <section className="pg-card">
+              <CardHead icon={Trophy} title="Top ranked projects" />
               {topProjects?.length > 0 ? (
-                <ol className="ranked">
-                  {topProjects.map((project: any, index: number) => {
-                    const score = Number(project.score);
-                    const width = Number.isFinite(score)
-                      ? Math.min(100, Math.max(0, score <= 1 ? score * 100 : score))
-                      : 0;
-
-                    return (
-                      <li key={project.title}>
-                        <span className="ranked__n">{index + 1}</span>
-
-                        <div>
-                          <div className="ranked__title">{project.title}</div>
-                          <div className="ranked__bar">
-                            <span style={{ width: `${width}%` }} />
-                          </div>
-                        </div>
-
-                        <span className="ranked__score">{project.score}</span>
-                      </li>
-                    );
-                  })}
+                <ol className="gen-ranked">
+                  {topProjects.map((project: any, index: number) => (
+                    <li key={project.title}>
+                      <b>{index + 1}</b>
+                      <span>{project.title}</span>
+                      <em>Score: {project.score}</em>
+                    </li>
+                  ))}
                 </ol>
               ) : (
                 <p className="muted">No ranked projects.</p>
               )}
-            </Card>
+            </section>
+            {result.resume?.summary?.content && (
+              <section className="pg-card">
+                <CardHead icon={User} title="Professional summary" />
+                <p className="gen-text">{result.resume.summary.content}</p>
+              </section>
+            )}
           </div>
 
           {result.highlighted_keywords?.length > 0 && (
-            <Card
-              title="Highlighted keywords"
-              description="These appear in bold on your resume."
-            >
-              <div className="chips">
+            <section className="pg-card">
+              <CardHead icon={Star} title="Highlighted keywords" text="These appear in bold on your resume." />
+              <div className="gen-chips">
                 {result.highlighted_keywords.map((keyword: string) => (
-                  <Chip key={keyword} tone="accent">
-                    {keyword}
-                  </Chip>
+                  <Chip key={keyword} tone="accent">{keyword}</Chip>
                 ))}
               </div>
-            </Card>
-          )}
-
-          {result.resume?.summary?.content && (
-            <Card title="Professional summary">
-              <p className="prose">{result.resume.summary.content}</p>
-            </Card>
+            </section>
           )}
 
           {result.generated_job_description && (
-            <Card
-              title="Generated job description"
-              action={
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  icon={<Pencil size={14} />}
-                  onClick={editGeneratedJobDescription}
-                >
+            <section className="pg-card">
+              <CardHead icon={Box} title="Generated job description">
+                <Button variant="secondary" size="sm" icon={<Pencil size={14} />} onClick={editGeneratedJobDescription}>
                   Edit as job description
                 </Button>
-              }
-            >
-              <p className="prose">{result.generated_job_description}</p>
-            </Card>
+              </CardHead>
+              <p className="gen-text">{result.generated_job_description}</p>
+            </section>
           )}
 
-          <Card
-            title="Resume preview"
-            action={
-              <div className="toolbar">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  icon={<Download size={14} />}
-                  onClick={downloadPDF}
-                >
-                  Download without photo
-                </Button>
-
-                <Button
-                  size="sm"
-                  icon={<Download size={14} />}
-                  onClick={downloadPhotoPDF}
-                >
-                  Download with photo
-                </Button>
-              </div>
-            }
-          >
-            <div className="preview-grid">
+          <section className="pg-card">
+            <CardHead icon={FileText} title="Resume preview" />
+            <div className="gen-previews">
               <div>
-                <h3 className="preview-title">Resume without photo</h3>
-                <div className="paper-canvas">
+                <h3>Resume without photo</h3>
+                <div className="gen-paper">
                   <ResumePreview html={result.html} version={version} />
                 </div>
+                <Button icon={<Download size={16} />} onClick={downloadPDF}>Download without photo</Button>
               </div>
-
-              {result.photo_html && (
-                <div>
-                  <h3 className="preview-title">Resume with photo</h3>
-                  <div className="paper-canvas">
-                    <ResumePreview html={result.photo_html} version={version} />
-                  </div>
+              <div>
+                <h3>Resume with photo</h3>
+                <div className="gen-paper">
+                  {result.photo_html
+                    ? <ResumePreview html={result.photo_html} version={version} />
+                    : <p className="muted">No photo version was returned.</p>}
                 </div>
-              )}
+                <Button icon={<Download size={16} />} onClick={downloadPhotoPDF}>Download with photo</Button>
+              </div>
             </div>
-
             {!result.html && (
-              <p className="muted" style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                <FileText size={16} />
-                No preview was returned for this resume.
-              </p>
+              <p className="muted gen-good"><FileText size={16} />No preview was returned for this resume.</p>
             )}
-          </Card>
-          </div>
+          </section>
         </div>
       ) : (
-        <aside className="workspace__empty" aria-hidden="true">
-          <div className="workspace__sheet" />
-          <p>Your tailored one-page resume and ATS analysis will appear here.</p>
-        </aside>
+        <p className="pg-card gen-empty">Your tailored one-page resume and ATS analysis will appear here.</p>
       )}
-      </div>
-    </Container>
+    </div>
   );
 }

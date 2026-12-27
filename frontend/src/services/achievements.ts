@@ -10,3 +10,6 @@ export const addAchievement = async (data: any) =>
 
 export const deleteAchievement = async (id: string) =>
   (await axios.delete(`${API}/${encodeURIComponent(id)}`)).data;
+
+export const updateAchievement = async (id: string, data: any) =>
+  (await axios.put(`${API}/${encodeURIComponent(id)}`, data)).data;

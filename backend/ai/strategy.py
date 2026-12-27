@@ -63,6 +63,13 @@ def default_plan(snapshot, ranking: list[dict], positioning: str) -> dict:
     }
 
 
+def _featured_first(snapshot, kind: str, chosen: list, limit: int) -> list:
+    """Records the user marked as featured lead the section and count toward its limit."""
+    pinned = [i for i in snapshot.of_type(kind)
+              if snapshot.entities[i]["record"].get("featured") is True]
+    return (pinned + [i for i in chosen if i not in pinned])[:limit]
+
+
 def build_plan(job, report, snapshot, ranking: list[dict], analysis: dict):
     """Return (ResumePlan, details). details has the chosen ids by section."""
     budget = snapshot.budget
@@ -99,8 +106,10 @@ def build_plan(job, report, snapshot, ranking: list[dict], analysis: dict):
     skills = plan_skills(answer["skills"], snapshot, job, report)
     details = {
         "projects": projects,
-        "certifications": answer.get("certifications", [])[:budget["max_certifications"]],
-        "achievements": answer.get("achievements", [])[:budget["max_achievements"]],
+        "certifications": _featured_first(snapshot, "certification", answer.get("certifications", []),
+                                          budget["max_certifications"]),
+        "achievements": _featured_first(snapshot, "achievement", answer.get("achievements", []),
+                                        budget["max_achievements"]),
         "experience": snapshot.of_type("experience"),   # employment is never hidden
         "skills": skills,
         "positioning": answer["target_positioning"],

@@ -1,14 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ExternalLink, Folder, Link as LinkIcon, Pencil, Plus } from "lucide-react";
+import { Box, ChartLine, Check, CircleCheck, CodeXml, ExternalLink, Folder, Layers, Link as LinkIcon, Pencil, Plus, RotateCcw, Star, Target, Trophy } from "lucide-react";
 
-import Container from "../../components/ui/Container";
-import SectionHeader from "../../components/ui/SectionHeader";
-import Card from "../../components/ui/Card";
 import Button from "../../components/ui/Button";
-import Chip from "../../components/ui/Chip";
 import Toggle from "../../components/ui/Toggle";
-import EmptyState from "../../components/ui/EmptyState";
 import DeleteButton from "../../components/ui/DeleteButton";
+import { CardHead, PageHead } from "../../components/PageKit";
+import { FeatureToggle, Rows, Tiles, Tips, type Stat } from "../../components/Blocks";
 import { useToast } from "../../context/ToastContext";
 import { toList } from "../../utils/format";
 import { isWebUrl } from "../../utils/urls";
@@ -29,6 +26,22 @@ import {
 } from "../../utils/projects";
 import type { ProjectForm } from "../../utils/projects";
 import ProjectFields from "./ProjectFields";
+
+const TIPS = [
+  "Use a clear and impactful title.",
+  "Add GitHub and live demo links (if available).",
+  "Highlight your key contributions and features.",
+  "Mention the technologies and architecture used.",
+  "Include measurable results (e.g., accuracy, speed, users).",
+];
+
+const quality = (p: ProjectForm): [string, boolean][] => [
+  ["Title and description", Boolean(p.title.trim() && (p.description.trim() || p.highlights.trim()))],
+  ["Technologies used", Boolean(p.technologies.trim())],
+  ["Key highlights (bullet points)", Boolean(p.highlights.trim())],
+  ["At least one link (GitHub / Live Demo)", Boolean(p.github.trim() || p.live_demo.trim())],
+  ["Add measurable metric (optional)", Boolean(p.metrics.trim())],
+];
 
 type Editing = {
   id: string;
@@ -62,7 +75,7 @@ export default function ProjectsModule() {
   }, [toast]);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load]);
 
   useEffect(() => {
@@ -169,122 +182,164 @@ export default function ProjectsModule() {
   }
 
   const selected = projects.filter(isSelected).length;
+  const featured = projects.filter((project) => project.featured === true).length;
+  const unique = new Set(
+    projects.flatMap((project) => toList(project.technologies)).map((technology) => technology.toLowerCase())
+  ).size;
+  const live = projects.filter((project) => isWebUrl(project.live_demo)).length;
+  const ready = projects.length
+    ? Math.round((projects.filter((project) => !validateProject(toForm(project))).length / projects.length) * 100)
+    : 0;
+
+  const draft = editing?.form ?? (JSON.stringify(form) === JSON.stringify(EMPTY_PROJECT) ? null : form);
+  const saved = projects.map((project) => quality(toForm(project)));
+  const checks = draft
+    ? quality(draft)
+    : quality(EMPTY_PROJECT).map(([label], index): [string, boolean] =>
+        [label, saved.length > 0 && saved.every((list) => list[index][1])]);
+  const score = checks.filter(([, done]) => done).length;
+
+  const tiles: Stat[] = [
+    [Layers, projects.length, "Total Projects", "violet"],
+    [Star, featured, "Featured", "amber"],
+    [CodeXml, unique, "Technologies Used", "blue"],
+    [Trophy, `${ready}%`, "Resume Ready", "violet"],
+  ];
 
   return (
-    <Container>
-      <SectionHeader
-        title="Projects"
-        subtitle="The generator ranks your projects against each job and picks the best matches."
-      />
-      <Card
-        title="Add project"
-        footer={
-          <>
-            <Toggle checked={form.featured}
-              onChange={(e) => setForm({ ...form, featured: e.target.checked })}>
-              Featured project
-            </Toggle>
-            <span style={{ flex: 1 }} />
-            <Button icon={<Plus size={16} />} loading={saving} onClick={save}>
-              Add project
-            </Button>
-          </>
-        }
-      >
-        <ProjectFields form={form} onChange={setForm} />
-      </Card>
+    <div className="pg pg-show">
+      <PageHead icon={Folder} title="Projects" text="Showcase the projects you've built. Strong projects increase your chances of getting shortlisted." />
+      <Tiles stats={tiles} />
 
-      {editing && (
-        <div ref={editor} className="stack" style={{ margin: "20px 0" }}>
-          <Card
-            title="Edit project"
-            footer={
-              <>
-                <Toggle checked={editing.form.featured}
-                  onChange={(e) => setEditing({
-                    ...editing, form: { ...editing.form, featured: e.target.checked },
-                  })}>
-                  Featured project
-                </Toggle>
-                <span style={{ flex: 1 }} />
-                <Button variant="secondary" disabled={updating} onClick={() => setEditing(null)}>
-                  Cancel
-                </Button>
-                <Button loading={updating} onClick={saveEdit}>Save changes</Button>
-              </>
-            }
-          >
-            <ProjectFields form={editing.form}
-              onChange={(next) => setEditing({ ...editing, form: next })}
-              showDescription={editing.hasDescription} />
-          </Card>
+      <div className="pg-grid" data-kind="show">
+        <div className="pg-main">
+          <section className="pg-card">
+            <div className="pg-top">
+              <CardHead icon={Plus} title="Add Project" text="Add a project with key details, tech stack and your contributions." />
+            </div>
+            <ProjectFields form={form} onChange={setForm} />
+            <div className="pg-foot pg-foot--split">
+              <FeatureToggle title="Featured project" text="Gets priority when projects rank equally"
+                checked={form.featured}
+                onChange={(featured) => setForm({ ...form, featured })} />
+              <Button variant="secondary" icon={<RotateCcw size={18} />} onClick={() => setForm(EMPTY_PROJECT)}>
+                Reset
+              </Button>
+              <Button icon={<Plus size={18} />} loading={saving} onClick={save}>
+                Add Project
+              </Button>
+            </div>
+          </section>
+
+          {editing && (
+            <div ref={editor}>
+              <section className="pg-card">
+                <div className="pg-top">
+                  <CardHead icon={Pencil} title="Edit Project" text={editing.original.title} />
+                </div>
+                <ProjectFields form={editing.form}
+                  onChange={(next) => setEditing({ ...editing, form: next })}
+                  showDescription={editing.hasDescription} />
+                <div className="pg-foot pg-foot--split">
+                  <FeatureToggle title="Featured project" text="Gets priority when projects rank equally"
+                    checked={editing.form.featured}
+                    onChange={(featured) => setEditing({
+                      ...editing, form: { ...editing.form, featured },
+                    })} />
+                  <Button variant="secondary" disabled={updating} onClick={() => setEditing(null)}>
+                    Cancel
+                  </Button>
+                  <Button loading={updating} onClick={saveEdit}>Save changes</Button>
+                </div>
+              </section>
+            </div>
+          )}
         </div>
-      )}
 
-      <Card
-        title="Your projects"
-        description={projects.length === 0 ? undefined : selected === 0
-          ? "No projects are selected, so your next resume will have no Projects section."
-          : "Only selected projects are used. Changes apply to the next resume you generate."}
-        action={projects.length > 0
-          ? <Chip>{selected} of {projects.length} selected</Chip>
-          : undefined}
-      >
+        <aside>
+          <Tips title="Tips for Great Projects" tips={TIPS} />
+          <section className="pg-card">
+            <CardHead icon={Target} title="Project Quality" text="Make your projects more impactful." />
+            <div className="pg-quality">
+              <div className="pg-bar"><div style={{ width: `${(score / checks.length) * 100}%` }} /></div>
+              <span>{score} / {checks.length}</span>
+            </div>
+            <ul className="pg-checks">
+              {checks.map(([label, done]) => (
+                <li key={label} data-done={done}>
+                  <i>{done && <Check size={13} strokeWidth={3.5} />}</i>
+                  {label}
+                </li>
+              ))}
+            </ul>
+          </section>
+          <Rows icon={ChartLine} title="Quick Stats" stats={[
+            [Layers, projects.length, "Total Projects", "violet"],
+            [Star, featured, "Featured Projects", "violet"],
+            [CodeXml, unique, "Unique Technologies", "violet"],
+            [LinkIcon, live, "Projects with Live Demo", "violet"],
+          ]} />
+        </aside>
+      </div>
+
+      <section className="pg-card pg-projects">
+        <div className="pg-top">
+          <CardHead icon={Box} title="Your Projects" text={projects.length === 0 ? undefined : selected === 0
+            ? "No projects are selected, so your next resume will have no Projects section."
+            : "Only selected projects are used. Changes apply to the next resume you generate."}>
+            {projects.length > 0 && <span>{selected} of {projects.length} selected</span>}
+          </CardHead>
+        </div>
         {projects.length === 0 ? (
-          <EmptyState icon={<Folder size={20} />} title="No projects added yet"
-            text="Add your first project above. Two or three strong projects is a good start." />
+          <p className="pg-none">No projects added yet. Two or three strong projects is a good start.</p>
         ) : (
-          <div className="item-grid">
+          <div className="pg-cards">
             {projects.map((project) => {
               const tech = toList(project.technologies);
               const highlights = toList(project.highlights, /\n+/);
               return (
-                <article className="item" key={project.id}>
-                  <div className="item__top">
+                <article className="pg-project" key={project.id}>
+                  <header>
                     <div>
-                      <h3 className="item__title">{project.title}</h3>
+                      <h3>{project.title}</h3>
                       {project.featured && (
-                        <div style={{ marginTop: 6 }}>
-                          <span className="badge badge--accent">Featured</span>
-                        </div>
+                        <span className="pg-badge"><CircleCheck size={12} />Featured</span>
                       )}
-                      {project.description && <p className="item__sub">{project.description}</p>}
+                      {project.description && <p>{project.description}</p>}
                     </div>
-                    <div style={{ display: "flex", gap: 8 }}>
-                      <Button variant="secondary" size="sm" icon={<Pencil size={14} />}
+                    <div className="pg-acts">
+                      <Button variant="secondary" size="sm" icon={<Pencil size={15} />}
                         aria-label={`Edit ${project.title}`} disabled={updating}
-                        onClick={() => edit(project)}>
-                        Edit
-                      </Button>
+                        onClick={() => edit(project)} />
                       <DeleteButton onConfirm={() => remove(project)} />
                     </div>
-                  </div>
+                  </header>
                   <Toggle checked={isSelected(project)}
                     disabled={toggling.includes(project.id)}
                     aria-label={`Use ${project.title} in resumes`}
-                    onChange={(e) => toggle(project, e.target.checked)}>
+                    onChange={(event) => toggle(project, event.target.checked)}>
                     {isSelected(project) ? "Selected for resumes" : "Not selected"}
                   </Toggle>
                   {highlights.length > 0 && (
-                    <ul className="item__list">
-                      {highlights.slice(0, 2).map((line, i) => <li key={i}>{line}</li>)}
+                    <ul>
+                      {highlights.slice(0, 2).map((line, index) => <li key={index}>{line}</li>)}
                     </ul>
                   )}
                   {tech.length > 0 && (
-                    <div className="chips">
-                      {tech.map((technology) => <Chip key={technology} small>{technology}</Chip>)}
+                    <div className="pg-pills">
+                      {tech.map((technology) => <span key={technology}>{technology}</span>)}
                     </div>
                   )}
                   {(isWebUrl(project.github) || isWebUrl(project.live_demo)) && (
-                    <div className="item__links">
+                    <div className="pg-links">
                       {isWebUrl(project.github) && (
                         <a href={project.github} target="_blank" rel="noreferrer">
-                          <LinkIcon size={14} />Source code
+                          <CodeXml size={15} />Source code
                         </a>
                       )}
                       {isWebUrl(project.live_demo) && (
                         <a href={project.live_demo} target="_blank" rel="noreferrer">
-                          <ExternalLink size={14} />Live demo
+                          <ExternalLink size={15} />Live demo
                         </a>
                       )}
                     </div>
@@ -294,7 +349,7 @@ export default function ProjectsModule() {
             })}
           </div>
         )}
-      </Card>
-    </Container>
+      </section>
+    </div>
   );
 }

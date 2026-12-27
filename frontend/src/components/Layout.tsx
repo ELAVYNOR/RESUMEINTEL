@@ -10,7 +10,7 @@ import Content from "./Content";
 export default function Layout() {
   const { page } = useApp();
   const [menuOpen, setMenuOpen] = useState(false);
-  const redesigned = ["dashboard", "profile", "contact", "summary", "education", "skills", "experience"].includes(page);
+  const redesigned = ["dashboard", "profile", "contact", "summary", "education", "skills", "experience", "projects", "certifications", "achievements", "resume"].includes(page);
 
   // Close the mobile drawer on Escape.
   useEffect(() => {
