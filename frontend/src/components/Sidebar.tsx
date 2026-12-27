@@ -42,6 +42,7 @@ export default function Sidebar({ open, onNavigate }: Props) {
     <aside className="sidebar" data-open={open} aria-label="Main navigation">
       <div className="sidebar__brand">
         <span className="brand-mark">
+          {["dashboard", "profile", "contact", "summary", "education", "skills", "experience", "projects", "certifications", "achievements", "resume"].includes(page) ? <Layers size={22} /> : <FileText size={20} />}
           {["dashboard", "profile", "contact", "summary", "education", "skills", "experience"].includes(page) ? <Layers size={22} /> : <FileText size={20} />}
         </span>
 

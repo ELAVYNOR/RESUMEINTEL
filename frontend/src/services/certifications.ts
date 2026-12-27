@@ -10,3 +10,6 @@ export const addCertification = async (data: any) =>
 
 export const deleteCertification = async (id: string) =>
   (await axios.delete(`${API}/${encodeURIComponent(id)}`)).data;
+
+export const updateCertification = async (id: string, data: any) =>
+  (await axios.put(`${API}/${encodeURIComponent(id)}`, data)).data;

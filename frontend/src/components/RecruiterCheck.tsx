@@ -1,3 +1,5 @@
+import { CircleCheck } from "lucide-react";
+
 type Check = { name: string; ok: boolean; detail?: string };
 
 type Props = {
@@ -8,15 +10,19 @@ export default function RecruiterCheck({ data }: Props) {
   if (!data || !data.checks?.length) return null;
 
   return (
-    <div style={{ marginTop: 24 }}>
-      <p className="label" style={{ marginBottom: 8 }}>
-        Recruiter check: {data.passed}/{data.total} passed
+    <div className="gen-recruit">
+      <p>
+        <CircleCheck size={20} />
+        Recruiter check: <b>{data.passed}/{data.total} passed</b>
       </p>
-      <ul style={{ margin: 0, paddingLeft: 18, lineHeight: 1.6 }}>
+      <ul>
         {data.checks.map((check) => (
-          <li key={check.name}>
-            {check.ok ? "✓" : "✗"} {check.name}
-            {check.detail ? ` — ${check.detail}` : ""}
+          <li key={check.name} data-ok={check.ok}>
+            <i aria-hidden="true">{check.ok ? "✓" : "✗"}</i>
+            <span>
+              {check.name}
+              {check.detail ? ` — ${check.detail}` : ""}
+            </span>
           </li>
         ))}
       </ul>
