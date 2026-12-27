@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import {
   AlignLeft, ArrowRight, Box, Briefcase, Check, CircleCheck, CircleMinus, CodeXml,
-  Cloud, Database, Download, FileText, Info, KeyRound, Layers, Pencil, RefreshCw, Sparkles, Star,
+  Cloud, Database, Download, FileText, Folder, Info, KeyRound, Layers, Pencil, RefreshCw, Sparkles, Star,
   Trophy, TriangleAlert, Type, User,
 } from "lucide-react";
 
@@ -31,6 +31,9 @@ import ResumePreview from "../../components/ResumePreview";
 import RecruiterCheck from "../../components/RecruiterCheck";
 import "./generator.css";
 import { useToast } from "../../context/ToastContext";
+import { useApp } from "../../context/AppContext";
+import { LIBRARY_CHANGED } from "../../utils/library";
+import { hasPhoto } from "../../services/personal";
 
 const ROLE_SUGGESTIONS = [
   "Software Engineer",
@@ -96,6 +99,7 @@ function scoreTone(value: number): "ok" | "accent" | "danger" {
 
 export default function ResumeModule() {
   const toast = useToast();
+  const app = useApp();
   const [jobDescription, setJobDescription] = useState("");
   const [result, setResult] = useState<any>(null);
   const [loading, setLoading] = useState(false);
@@ -103,6 +107,15 @@ export default function ResumeModule() {
   const [title, setTitle] = useState("");
   const [level, setLevel] = useState<ResumeLevel>("Fresher");
   const [highlight, setHighlight] = useState(true);
+  const [wantsPhoto, setWantsPhoto] = useState(() => {
+    try {
+      return localStorage.getItem("resumeai.includePhoto") !== "false";
+    } catch {
+      return true;
+    }
+  });
+  const [photoUploaded, setPhotoUploaded] = useState(true);
+  const includePhoto = wantsPhoto && photoUploaded;
   const [profileType, setProfileType] = useState<ProfileType>(() => {
     try {
       return localStorage.getItem("resumeai.profileType") === "experienced" ? "experienced" : "fresher";
@@ -151,6 +164,19 @@ export default function ResumeModule() {
     }
   }
 
+  function choosePhoto(next: boolean) {
+    setWantsPhoto(next);
+    try {
+      localStorage.setItem("resumeai.includePhoto", String(next));
+    } catch {
+      /* private window: choice just is not remembered */
+    }
+  }
+
+  useEffect(() => {
+    void hasPhoto().then(setPhotoUploaded);
+  }, []);
+
   function refreshProviders() {
     getProviders()
       .then((status) => {
@@ -177,7 +203,7 @@ export default function ResumeModule() {
 
   useEffect(() => {
     setStale(true);
-  }, [jobDescription, title, level, mode, highlight, profileType, provider]);
+  }, [jobDescription, title, level, mode, highlight, wantsPhoto, profileType, provider]);
 
   function fail(status: number | undefined, detail: any) {
     if (status === 412 && detail?.code === "api_key_required") {
@@ -221,6 +247,7 @@ export default function ResumeModule() {
             setStale(false);
             setVersion((value) => value + 1);
             toast.success("Resume generated.");
+            window.dispatchEvent(new Event(LIBRARY_CHANGED));
           } else if (view.status === "canceled") {
             toast.info("Generation canceled.");
           } else {
@@ -279,15 +306,13 @@ export default function ResumeModule() {
     busy.current = true;
     setLoading(true);
 
-    const common = { provider, profile_type: profileType, highlight };
+    const common = { provider, profile_type: profileType, highlight, include_photo: includePhoto };
     const payload =
       mode === "default"
         ? common
         : mode === "title"
           ? { ...common, title: title.trim(), level }
           : { ...common, job_description: jobDescription };
-        ? { ...common, title: title.trim(), level }
-        : { ...common, job_description: jobDescription };
 
     try {
       const run = await startRun(mode, payload, `${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -352,7 +377,15 @@ export default function ResumeModule() {
       <PageHead icon={Layers} title="Resume generator" text="Paste a job description, pick a role, or generate a default resume for general use." />
 
       <section className="pg-card gen-card">
-        <CardHead icon={Layers} title="Generate your resume" />
+        <CardHead icon={Layers} title="Generate your resume">
+          <div className="gen-photo" data-on={includePhoto}>
+            <Toggle checked={includePhoto} disabled={!photoUploaded || loading}
+              onChange={(event) => choosePhoto(event.target.checked)}>
+              Photo resume: {includePhoto ? "On" : "Off"}
+            </Toggle>
+            {!photoUploaded && <small>Add a photo in Profile to turn this on.</small>}
+          </div>
+        </CardHead>
         <div className="gen-input">
           <div>
             <div className="gen-modes" role="tablist" aria-label="Input type">
@@ -421,19 +454,6 @@ export default function ResumeModule() {
           <div className="gen-group">
             <span>Profile type</span>
             <div role="tablist" aria-label="Resume type">
-        }
-        footer={
-          <>
-            <Toggle
-              checked={highlight}
-              onChange={(e) => setHighlight(e.target.checked)}
-            >
-              Bold the job keywords in the resume
-            </Toggle>
-
-            <span style={{ flex: 1 }} />
-
-            <div className="segmented" role="tablist" aria-label="Resume type">
               {(["fresher", "experienced"] as ProfileType[]).map((type) => (
                 <button key={type} type="button" role="tab" aria-selected={profileType === type} onClick={() => chooseProfileType(type)}>
                   {type === "fresher" ? <User size={15} /> : <Briefcase size={15} />}
@@ -624,6 +644,22 @@ export default function ResumeModule() {
 
           <ReviewPanel result={result} />
 
+          {result.saved !== false && [
+            { label: "Without Photo", file: result.pdf },
+            { label: "With Photo", file: result.photo_pdf },
+          ].filter((item) => item.file).map((item) => (
+            <section className="pg-card gen-saved" key={item.label}>
+              <CircleCheck size={40} />
+              <div>
+                <strong>Resume ({item.label}) Generated Successfully!</strong>
+                <p>The resume has been saved to My Resumes ({item.label}).</p>
+              </div>
+              <Button variant="secondary" icon={<Folder size={16} />} onClick={() => app.setPage("resumes")}>
+                View in Resumes
+              </Button>
+            </section>
+          ))}
+
           <div className="gen-row gen-row--3">
             <section className="pg-card">
               <CardHead icon={CodeXml} title="Matched skills" />
@@ -712,7 +748,7 @@ export default function ResumeModule() {
 
           <section className="pg-card">
             <CardHead icon={FileText} title="Resume preview" />
-            <div className="gen-previews">
+            <div className="gen-previews" data-single={!(result.photo_html || result.photo_pdf)}>
               <div>
                 <h3>Resume without photo</h3>
                 <div className="gen-paper">
@@ -720,15 +756,17 @@ export default function ResumeModule() {
                 </div>
                 <Button icon={<Download size={16} />} onClick={downloadPDF}>Download without photo</Button>
               </div>
-              <div>
-                <h3>Resume with photo</h3>
-                <div className="gen-paper">
-                  {result.photo_html
-                    ? <ResumePreview html={result.photo_html} version={version} />
-                    : <p className="muted">No photo version was returned.</p>}
+              {(result.photo_html || result.photo_pdf) && (
+                <div>
+                  <h3>Resume with photo</h3>
+                  <div className="gen-paper">
+                    {result.photo_html
+                      ? <ResumePreview html={result.photo_html} version={version} />
+                      : <p className="muted">No preview was returned for the photo version.</p>}
+                  </div>
+                  <Button icon={<Download size={16} />} onClick={downloadPhotoPDF}>Download with photo</Button>
                 </div>
-                <Button icon={<Download size={16} />} onClick={downloadPhotoPDF}>Download with photo</Button>
-              </div>
+              )}
             </div>
             {!result.html && (
               <p className="muted gen-good"><FileText size={16} />No preview was returned for this resume.</p>

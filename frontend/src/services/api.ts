@@ -24,13 +24,15 @@ export const generateResume = async (
   job_description: string,
   highlight: boolean = true,
   provider?: Provider,
-  profile_type: ProfileType = "fresher"
+  profile_type: ProfileType = "fresher",
+  include_photo: boolean = true
 ) => {
   const res = await axios.post(`${API}/generate`, {
     job_description,
     highlight,
     provider,
     profile_type,
+    include_photo,
   });
 
   return res.data;
@@ -41,7 +43,8 @@ export const generateResumeFromTitle = async (
   level: ResumeLevel = "Fresher",
   highlight: boolean = true,
   provider?: Provider,
-  profile_type: ProfileType = "fresher"
+  profile_type: ProfileType = "fresher",
+  include_photo: boolean = true
 ) => {
   const res = await axios.post(`${API}/generate/title`, {
     title,
@@ -49,6 +52,7 @@ export const generateResumeFromTitle = async (
     highlight,
     provider,
     profile_type,
+    include_photo,
   });
 
   return res.data;
@@ -56,9 +60,10 @@ export const generateResumeFromTitle = async (
 
 export const generateDefaultResume = async (
   provider?: Provider,
-  profile_type: ProfileType = "fresher"
+  profile_type: ProfileType = "fresher",
+  include_photo: boolean = true
 ) => {
-  const res = await axios.post(`${API}/generate/default`, { provider, profile_type });
+  const res = await axios.post(`${API}/generate/default`, { provider, profile_type, include_photo });
 
   return res.data;
 };

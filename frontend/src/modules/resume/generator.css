@@ -114,3 +114,14 @@
   .gen-checks, .gen-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 440px) { .app:has(.pg-gen) .topbar .dh-pill { display: none; } }
+.gen-photo { display: grid; justify-items: end; gap: 3px; margin-left: auto; }
+.gen-photo .toggle { flex-direction: row-reverse; gap: 12px; padding: 7px 14px; border: 1px solid var(--line-strong); border-radius: 10px; font-size: 13px; font-weight: 700; }
+.gen-photo[data-on="true"] .toggle { border-color: var(--violet); background: var(--accent-soft); }
+.gen-photo small { color: var(--ink-2); font-size: 11.5px; }
+.gen-previews[data-single="true"] { grid-template-columns: minmax(0, 1fr); }
+.gen-previews[data-single="true"] > div { width: 100%; max-width: 660px; justify-self: center; }
+.pg-gen .gen-saved { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; border-color: rgba(34,190,130,.6); background: rgba(34,190,130,.1); }
+.gen-saved > svg { flex: none; color: #3ee6a0; }
+.gen-saved > div { flex: 1; min-width: 200px; padding-left: 20px; border-left: 1px solid rgba(62,230,160,.3); }
+.gen-saved p { font-size: 13px; color: var(--ink-2); }
+.pg-gen .gen-saved .btn { border-color: var(--violet); background: var(--accent-soft); color: var(--ink); }

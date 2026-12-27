@@ -11,6 +11,7 @@ import ProjectsModule from "../modules/projects/ProjectsModule";
 import CertificationsModule from "../modules/certifications/CertificationsModule";
 import AchievementsModule from "../modules/achievements/AchievementsModule";
 import ResumeModule from "../modules/resume/ResumeModule";
+import ResumesModule from "../modules/resumes/ResumesModule";
 
 export default function Content() {
   const { page } = useApp();
@@ -28,6 +29,7 @@ export default function Content() {
       {page === "certifications" && <CertificationsModule />}
       {page === "achievements" && <AchievementsModule />}
       {page === "resume" && <ResumeModule />}
+      {page === "resumes" && <ResumesModule />}
     </>
   );
 }

@@ -266,6 +266,16 @@ test("highlight controls every resume payload and invalidates previous results",
       assert.equal(requests.at(-1).mode, mode);
       assert.equal(requests.at(-1).payload.highlight, value);
     }
+    const photo = page.getByRole("checkbox", { name: /Photo resume/ });
+    for (const value of [false, true]) {
+      await photo.evaluate((element) => element.click());
+      await stale.waitFor();
+      const posted = page.waitForRequest("**/generate/runs");
+      await page.getByRole("button", { name: /Generate with/ }).click();
+      await posted;
+      await stale.waitFor({ state: "hidden" });
+      assert.equal(requests.at(-1).payload.include_photo, value);
+    }
   }
 });
 });

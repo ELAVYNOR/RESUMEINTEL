@@ -36,3 +36,13 @@ export const deletePhoto = async () => {
 // "version" changes after every upload so the browser reloads the image.
 export const photoUrl = (version: number) =>
     `${API}/personal/photo?v=${version}`;
+
+/** false only when the server says there is no photo; other errors count as "unknown" (true). */
+export const hasPhoto = async (): Promise<boolean> => {
+    try {
+        await axios.get(API + "/personal/photo", { responseType: "blob" });
+        return true;
+    } catch (error) {
+        return !(axios.isAxiosError(error) && error.response?.status === 404);
+    }
+};

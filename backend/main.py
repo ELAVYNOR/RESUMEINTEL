@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from starlette.middleware.sessions import SessionMiddleware
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -43,7 +43,7 @@ from backend.resume.engine import check_requested_level, generate_resume
 from backend.resume.highlighter import collect_keywords
 from backend.generator.html_generator import generate_html
 from backend.generator.pdf_generator import generate_pdfs
-from backend.generator.artifacts import discard, prune, publish, user_lock
+from backend.generator.artifacts import discard, publish, user_lock
 from backend.generator import history
 from backend.ai import progress
 from backend.ai.final_review import finalize
@@ -140,6 +140,19 @@ else:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+
+@app.exception_handler(ProviderError)
+def provider_error_response(_request, error: ProviderError) -> JSONResponse:
+    """Routes without their own handling still answer with an actionable status."""
+    failure = provider_failure(error)
+    return JSONResponse(status_code=failure.status_code, content={"detail": failure.detail})
+
+
+@app.exception_handler(BudgetExhausted)
+def budget_exhausted_response(_request, error: BudgetExhausted) -> JSONResponse:
+    return JSONResponse(status_code=400, content={"detail": f"Generation stopped: {error}."})
+
 
 app.include_router(auth_router)
 app.include_router(keys_router)
@@ -266,15 +279,25 @@ def run_resume_pipeline(
             except BaseException:
                 discard(artifact_id)
                 raise
-            prune(keep=artifact_id)
+            saved = False
             try:
                 header = resume["header"] if isinstance(resume, dict) else resume.header
                 if hasattr(header, "model_dump"):
                     header = header.model_dump()
+                options = extra or {}
+                mode = ("default" if options.get("default_resume")
+                        else "title" if options.get("target_title") else "jd")
+                role = (result.get("analysis") or {}).get("role")
+                fallback = header.get("professional_title") if isinstance(header, dict) else ""
                 history.record(
                     artifact_id,
-                    target_title or (header.get("professional_title") if isinstance(header, dict) else "") or "",
+                    "Default" if mode == "default"
+                    else target_title or role or fallback or "Tailored resume",
+                    mode=mode,
+                    profile_type=profile_type,
+                    skills=(result.get("skill_match") or {}).get("matching_skills"),
                 )
+                saved = True
             except Exception:
                 logging.getLogger(__name__).exception("Could not record history")
 
@@ -305,6 +328,7 @@ def run_resume_pipeline(
             "html": public_path(html_file),
             "pdf": public_path(pdf_file),
             "pages": 1,
+            "saved": saved,
             # New response fields for the photo version.
             "photo_html": public_path(photo_html_file) if photo_html_file else None,
             "photo_pdf": public_path(photo_pdf_file) if photo_pdf_file else None,

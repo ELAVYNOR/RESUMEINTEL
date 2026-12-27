@@ -13,7 +13,8 @@ _HARD_QUOTA = (
     "per day", "perday", "requests_per_day",
 )
 _SOFT_QUOTA = ("quota exceeded", "exceeded your current quota", "billing")
-_TRANSIENT = (408, 425, 500, 502, 503, 504)
+# 520-524 are CDN gateway failures; 529 is an "overloaded" answer.
+_TRANSIENT = (408, 425, 500, 502, 503, 504, 520, 521, 522, 523, 524, 529)
 _REJECTION = re.compile(
     r"unsupported|not supported|does not support|doesn't support|unknown (parameter|field|name)|"
     r"unrecognized|not permitted|not allowed|extra inputs|cannot be used|not enabled|"
@@ -30,6 +31,7 @@ _PARAMETERS: dict[str, str] = {
 _TOO_LARGE = (
     "context_length_exceeded", "maximum context length", "context window",
     "request entity too large", "payload too large", "too many tokens", "input token count",
+    "prompt is too long",
 )
 _NO_MODEL = re.compile(
     r"model_not_found|model[^.\n]{0,80}(not found|does not exist)|not a valid model|no endpoints found"

@@ -138,6 +138,39 @@ def test_history_seeds_published_artifacts_and_records_latest(tmp_path, monkeypa
     assert client.get("/generate/history").json()[0]["id"] == "0123456789abcdef"
 
 
+def test_resumes_are_kept_and_versions_deleted_separately(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APP_MODE", "local")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    ident = "0123456789abcdef"
+    base = Path("generated/artifacts") / ident
+    for kind in ("html", "pdf"):
+        (base / kind).mkdir(parents=True)
+        for name in ("resume", "resume_photo"):
+            (base / kind / f"{name}.{kind}").write_text("x", encoding="utf-8")
+    app = FastAPI()
+    app.include_router(history.router)
+    client = TestClient(app)
+    history.record(ident, "Default", mode="default", profile_type="fresher", skills=["Python"])
+    for number in range(150):
+        history.record(f"{number:016x}", "Other")
+    url = f"/generate/history/{ident}"
+    find = lambda: next((item for item in client.get("/generate/history").json()
+                         if item["id"] == ident), None)
+    assert len(client.get("/generate/history").json()) == 151
+    assert find()["photo_pdf"].endswith("resume_photo.pdf")
+
+    assert client.patch(url, json={"title": "Mine", "variant": "resume_photo"}).status_code == 200
+    assert find()["names"] == {"resume_photo": "Mine"}
+    assert client.patch(url, json={"title": "   "}).status_code == 422
+    assert client.delete(url, params={"variant": "other"}).status_code == 404
+
+    client.delete(url, params={"variant": "resume"})
+    assert find()["pdf"] is None and find()["photo_pdf"]
+    client.delete(url, params={"variant": "resume_photo"})
+    assert find() is None and not base.exists()
+
+
 def test_history_rejects_invalid_ids(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("APP_MODE", "local")
@@ -200,3 +233,31 @@ def test_ai_route_failure_does_not_leak_details(monkeypatch):
     )
     assert response.status_code == 500
     assert "sk-123" not in response.text
+
+
+@pytest.mark.parametrize("include", [False, True])
+@pytest.mark.parametrize("endpoint,request_type,fields", [
+    ("generate", "ConfirmedResumeRequest", {"job_description": JOBS["backend"]}),
+    ("generate_from_title", "TitleResumeRequest", {"title": "Backend Developer"}),
+    ("generate_default", "DefaultResumeRequest", {}),
+])
+def test_photo_switch_on_every_endpoint(monkeypatch, endpoint, request_type, fields, include):
+    from backend.api import schemas
+
+    seen = {}
+    monkeypatch.setattr(main, "run_resume_pipeline",
+                        lambda *args, **kwargs: seen.update(kwargs) or {})
+    monkeypatch.setattr(main, "use_provider", lambda name: contextlib.nullcontext())
+    monkeypatch.setattr(main, "check_requested_level", lambda *args: None)
+    monkeypatch.setattr(main, "load_personal_data", dict)
+    monkeypatch.setattr(main, "build_job_description_from_title", lambda *args: "job")
+    monkeypatch.setattr(main, "build_default_job_description", lambda *args: ("job", "Title"))
+    getattr(main, endpoint)(getattr(schemas, request_type)(include_photo=include, **fields))
+    assert seen["include_photo"] is include
+
+
+def test_switched_off_makes_no_photo_files(app, monkeypatch):
+    monkeypatch.setattr(photo, "available", lambda: True)
+    result = generate(include_photo=False)
+    assert result["photo_html"] is None and result["photo_pdf"] is None
+    assert not list(Path("generated").rglob("resume_photo*"))
