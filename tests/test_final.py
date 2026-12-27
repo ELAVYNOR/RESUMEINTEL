@@ -1,3 +1,6 @@
+# ======================================================================
+# from test_stage6_final.py
+# ======================================================================
 # tests/test_stage6_final.py
 """Stage 6: final artifact checks, confirmed skills, runs (model mocked, no browser)."""
 import copy
@@ -16,8 +19,8 @@ from backend.generator import html_generator, pdf_verify
 from backend.resume import engine
 from backend.generator.pdf_verify import normalize
 from tests.fake_model import fake_analyze
-from tests.test_stage2_matching import JOBS, candidate  # noqa: F401
-from tests.test_stage3_writing import app_data  # noqa: F401
+from tests.test_matching import JOBS, candidate  # noqa: F401
+from tests.test_writing import app_data  # noqa: F401
 
 
 def test_every_skill_is_used_by_a_task():
@@ -525,3 +528,36 @@ def test_page_overflow_uses_a_tighter_layout_before_failing(harness):
     harness.render = render
     _, outcome = harness.run()
     assert outcome["correction"] == "applied" and harness.levels == [1]
+
+
+# ======================================================================
+# from test_step1_last_edges.py
+# ======================================================================
+from backend.qito.resume_context import optimize_prompt
+from backend.qito.semantic_context import shortlist
+
+
+def test_repair_preserves_instruction_text():
+    prompt = ('## TRUSTED INSTRUCTIONS\nTask: draft_revision (version 1)\n'
+              'Put concise evidence-linked rationales in the fields that exist for them.\n'
+              '\n## REJECTED ANSWER\nunchanged')
+    assert optimize_prompt(prompt).prompt == prompt
+
+
+def test_empty_neighbours_require_full_context():
+    data = {'requirements': [{'id': 'r', 'term': 'Python'}],
+            'evidence': [{'id': 'a', 'type': 'project', 'text': 'Python'},
+                         {'id': 'b', 'type': 'project', 'text': 'Other'}],
+            'retrieval_hints': {'r': ['a']}}
+    assert shortlist(data, {}, lambda texts: set()) is None
+
+
+def test_wrong_section_and_malformed_items():
+    from backend.ai.resume_writer import merge_answers
+
+    wanted = {'headline': False, 'summary': False, 'bullets': {'p': 1}, 'achievements': []}
+    line = {'text': 'Built it', 'evidence_ids': ['e']}
+    answer = {'experience': [{'id': 'p', 'bullets': [line]}],
+              'projects': [None, {'id': 'p', 'bullets': [None, line]}]}
+    assert merge_answers([(wanted, answer)], {'projects': ['p'], 'experience': []}) == {
+        'projects': [{'id': 'p', 'bullets': [line]}]}

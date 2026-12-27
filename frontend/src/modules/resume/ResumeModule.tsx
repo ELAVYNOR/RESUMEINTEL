@@ -285,13 +285,13 @@ export default function ResumeModule() {
     busy.current = true;
     setLoading(true);
 
-    const common = { provider, profile_type: profileType };
+    const common = { provider, profile_type: profileType, highlight };
     const payload =
       mode === "default"
         ? common
         : mode === "title"
-        ? { ...common, title: title.trim(), level, highlight }
-        : { ...common, job_description: jobDescription, highlight };
+        ? { ...common, title: title.trim(), level }
+        : { ...common, job_description: jobDescription };
 
     try {
       const run = await startRun(mode, payload, `${Date.now()}-${Math.random().toString(36).slice(2)}`);
@@ -388,7 +388,6 @@ export default function ResumeModule() {
         footer={
           <>
             <Toggle
-              disabled={mode === "default"}
               checked={highlight}
               onChange={(e) => setHighlight(e.target.checked)}
             >

@@ -13,3 +13,7 @@ resumeai = "resumeai:main"
 
 [tool.setuptools]
 py-modules = ["resumeai"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

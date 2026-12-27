@@ -138,7 +138,7 @@ frontend/      React app
 skills/        prompt library and JSON schemas
 templates/     resume HTML and CSS
 scripts/       maintenance and audit tools
-tests/         pytest suite
+tests/         backend (pytest) and frontend tests
 ```
 
 ## Configuration
@@ -190,16 +190,16 @@ It creates two temporary accounts and deletes them afterwards.
 
 ```bash
 pip install -r requirements-dev.txt
-pytest
+pytest                  # backend tests, from the project root
 
 cd frontend
 npm ci
-npm test
+npm test                # runs ../tests/frontend.test.mjs
 npm run lint
 npm run build
 ```
 
-The backend tests use a fake model, so no API key is needed. `tests/test_skill_selector.py` expects project data in `data/projects/projects.json`.
+The backend tests use a fake model, so no API key is needed. `tests/test_skills.py` expects project data in `data/projects/projects.json`.
 
 ## Troubleshooting
 

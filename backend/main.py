@@ -44,6 +44,7 @@ from backend.resume.highlighter import collect_keywords
 from backend.generator.html_generator import generate_html
 from backend.generator.pdf_generator import generate_pdfs
 from backend.generator.artifacts import discard, prune, publish, user_lock
+from backend.generator import history
 from backend.ai import progress
 from backend.ai.final_review import finalize
 from backend.api.runs import build_runs_router
@@ -152,6 +153,7 @@ app.include_router(summary_router)
 app.include_router(projects_router)
 app.include_router(skills_router)
 app.include_router(ai_router)
+app.include_router(history.router)
 
 
 @app.get("/")
@@ -265,6 +267,16 @@ def run_resume_pipeline(
                 discard(artifact_id)
                 raise
             prune(keep=artifact_id)
+            try:
+                header = resume["header"] if isinstance(resume, dict) else resume.header
+                if hasattr(header, "model_dump"):
+                    header = header.model_dump()
+                history.record(
+                    artifact_id,
+                    target_title or (header.get("professional_title") if isinstance(header, dict) else "") or "",
+                )
+            except Exception:
+                logging.getLogger(__name__).exception("Could not record history")
 
         verification["artifact_id"] = artifact_id
         html_file, pdf_file = files["resume"]["html"], files["resume"]["pdf"]
@@ -415,7 +427,7 @@ def generate_default(request: DefaultResumeRequest):
             return run_resume_pipeline(
                 job_description,
                 confirmed_skills=[],
-                highlight=False,
+                highlight=request.highlight,
                 target_title=title,
                 extra={"default_resume": True, "target_title": title},
                 include_photo=request.include_photo,

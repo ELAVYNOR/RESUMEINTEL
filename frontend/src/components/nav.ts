@@ -7,9 +7,9 @@ import {
   LayoutDashboard,
   Mail,
   AlignLeft,
+  CodeXml,
   Trophy,
   User,
-  Wrench,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import type { Page } from "../context/AppContext";
@@ -73,9 +73,9 @@ export const NAV_GROUPS: NavGroup[] = [
       },
       {
         value: "skills",
-        title: "Technical skills",
+        title: "Technical Skills",
         description: "Choose which skills appear on your resume",
-        icon: Wrench,
+        icon: CodeXml,
       },
       {
         value: "projects",

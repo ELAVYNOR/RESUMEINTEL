@@ -21,3 +21,19 @@ export async function getDashboard() {
     achievements: achievements.data.length,
   };
 }
+
+export type HistoryItem = {
+  id: string;
+  title: string;
+  created: string;
+  html: string | null;
+  pdf: string | null;
+};
+
+export const getHistory = async (): Promise<HistoryItem[]> => {
+  const { data } = await axios.get(`${API}/generate/history`);
+  return Array.isArray(data) ? data : [];
+};
+
+export const deleteHistory = async (id: string) =>
+  (await axios.delete(`${API}/generate/history/${encodeURIComponent(id)}`)).data;

@@ -54,3 +54,6 @@ frontend/dist/
 .codex/
 .pytest_cache/
 
+
+*.local
+dist-ssr/

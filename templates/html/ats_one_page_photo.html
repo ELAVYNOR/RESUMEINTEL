@@ -321,8 +321,7 @@
         </div>
 
         <div class="row">
-            <span>{{ edu.college }}{% if edu.location %}, {{ edu.location }}{% endif %}{% if edu.university %} | {{ edu.university }}{% endif %}</span>
-            {% if edu.cgpa %}<span class="dates">CGPA: {{ edu.cgpa }}</span>{% endif %}
+            <span>{{ edu.college or '' }}{% if edu.cgpa or edu.cgpa == 0 %}{% if edu.college %}, {% endif %}<span class="cgpa">CGPA: {{ edu.cgpa }}</span>{% endif %}{% if edu.location %}{% if edu.college or edu.cgpa or edu.cgpa == 0 %}, {% endif %}{{ edu.location }}{% endif %}{% if edu.university %} | {{ edu.university }}{% endif %}</span>
         </div>
 
     </div>
@@ -344,7 +343,11 @@
 
     {% for cert in certifications %}
     <div class="row cert">
-        <span><strong>{% if cert.link %}<a href="{{ cert.link }}">{{ cert.title }}</a>{% else %}{{ cert.title }}{% endif %}</strong>{% if cert.issuer %} - {{ cert.issuer | trim }}{% endif %}</span>
+        {% set issuer = (cert.issuer or '') | trim %}
+        <span>
+            <strong>{% if cert.link and not issuer %}<a href="{{ cert.link }}">{{ cert.title }}</a>{% else %}{{ cert.title }}{% endif %}</strong>
+            {%- if issuer %} - {% if cert.link %}<a href="{{ cert.link }}">{{ issuer }}</a>{% else %}{{ issuer }}{% endif %}{% endif %}
+        </span>
         {% if cert.issue_date %}<span class="dates">{{ cert.issue_date[:7] | month_year }}</span>{% endif %}
     </div>
     {% endfor %}

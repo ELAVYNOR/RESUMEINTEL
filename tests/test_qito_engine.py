@@ -1,3 +1,6 @@
+# ======================================================================
+# from test_qito_stage1_execution.py
+# ======================================================================
 import json
 import threading
 import time
@@ -13,7 +16,7 @@ from backend.qito.resume_context import optimize_prompt
 from backend.qito.semantic_context import shortlist
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture()
 def clean(monkeypatch):
     capabilities.reset()
     monkeypatch.setattr(router, "is_production", lambda: False)
@@ -34,6 +37,7 @@ def _use(monkeypatch, handler):
     monkeypatch.setattr(router, "_transport", httpx.MockTransport(handler))
 
 
+@pytest.mark.usefixtures("clean")
 def test_lossless_transform_keeps_values():
     value = {"code": "def f():\n    return '  <x>  '", "id": "e1"}
     block = json.dumps(value, indent=1).replace("<", "\\u003c")
@@ -42,6 +46,7 @@ def test_lossless_transform_keeps_values():
     assert json.loads(out.split("<data>\n")[1].split("\n</data>")[0]) == value
 
 
+@pytest.mark.usefixtures("clean")
 def test_shortlist_keeps_qualifications():
     data = {
         "requirements": [{"id": "r"}],
@@ -51,6 +56,7 @@ def test_shortlist_keeps_qualifications():
     assert [row["id"] for row in shortlist(data)["evidence"]] == ["a", "c"]
 
 
+@pytest.mark.usefixtures("clean")
 def test_cache_key_isolates_task_schema_and_settings():
     base = request_key("p", "meta", "m", 1, task="hr_review", schema={"a": 1})
     assert base != request_key("p", "meta", "m", 1, task="ats_review", schema={"a": 1})
@@ -59,6 +65,7 @@ def test_cache_key_isolates_task_schema_and_settings():
                                settings=(("effort", "high"),))
 
 
+@pytest.mark.usefixtures("clean")
 def test_concurrent_identical_requests_make_one_call():
     cache, calls, results = ResponseCache(), [], []
 
@@ -78,6 +85,7 @@ def test_concurrent_identical_requests_make_one_call():
     assert len(calls) == 1 and results == [{"x": 1}] * 4
 
 
+@pytest.mark.usefixtures("clean")
 @pytest.mark.parametrize("failure", [RuntimeError, progress.Canceled])
 def test_failed_leader_is_not_cached(failure):
     cache = ResponseCache()
@@ -90,6 +98,7 @@ def test_failed_leader_is_not_cached(failure):
     assert cache.run_once("k", lambda: {"x": 2}) == ({"x": 2}, False)
 
 
+@pytest.mark.usefixtures("clean")
 def test_waiter_can_be_canceled():
     cache, release = ResponseCache(), threading.Event()
     leader = threading.Thread(target=cache.run_once, args=("k", lambda: release.wait(2)))
@@ -108,6 +117,7 @@ def test_waiter_can_be_canceled():
         leader.join()
 
 
+@pytest.mark.usefixtures("clean")
 def test_model_is_locked_for_unknown_model(monkeypatch):
     models = []
 
@@ -121,6 +131,7 @@ def test_model_is_locked_for_unknown_model(monkeypatch):
     assert models == [("future/unknown-model", {"allow_fallbacks": False}, False)]
 
 
+@pytest.mark.usefixtures("clean")
 def test_metadata_omits_unsupported_settings_and_clamps(monkeypatch):
     catalog = {
         "data": [{
@@ -143,6 +154,7 @@ def test_metadata_omits_unsupported_settings_and_clamps(monkeypatch):
     assert "reasoning" not in bodies[0] and bodies[0]["max_tokens"] == 500
 
 
+@pytest.mark.usefixtures("clean")
 def test_refused_setting_is_remembered(monkeypatch):
     monkeypatch.setenv("OPENROUTER_REASONING_EFFORT", "low")
     bodies = []
@@ -159,12 +171,14 @@ def test_refused_setting_is_remembered(monkeypatch):
     assert len(bodies) == 3
 
 
+@pytest.mark.usefixtures("clean")
 def test_rate_limit_honors_retry_after(monkeypatch):
     responses = iter([httpx.Response(429, headers={"Retry-After": "0"}), _ok()])
     _use(monkeypatch, lambda _: next(responses))
     assert router.openrouter_generate("p") == "done"
 
 
+@pytest.mark.usefixtures("clean")
 @pytest.mark.parametrize(
     ("status", "kind"), [(401, "authentication"), (402, "quota")]
 )
@@ -176,6 +190,7 @@ def test_permanent_failures_are_not_retried(monkeypatch, status, kind):
     assert caught.value.kind == kind and len(calls) == 1
 
 
+@pytest.mark.usefixtures("clean")
 def test_rate_limit_without_retry_after_is_retried(monkeypatch):
     responses = iter([
         httpx.Response(429),
@@ -188,6 +203,7 @@ def test_rate_limit_without_retry_after_is_retried(monkeypatch):
     assert len(calls) == 2
 
 
+@pytest.mark.usefixtures("clean")
 def test_truncation_is_never_success(monkeypatch):
     monkeypatch.setattr(router, "TOKEN_CAP", 10)
     _use(monkeypatch, lambda _: _ok("{", "length"))
@@ -195,6 +211,7 @@ def test_truncation_is_never_success(monkeypatch):
         router.openrouter_generate("p", max_output_tokens=10)
 
 
+@pytest.mark.usefixtures("clean")
 def test_missing_usage_is_unknown_and_timings_are_recorded(monkeypatch):
     _use(monkeypatch, lambda _: _ok())
     run = Run("owner", "request")
@@ -210,6 +227,7 @@ def test_missing_usage_is_unknown_and_timings_are_recorded(monkeypatch):
     assert {"optimization", "provider_dispatch", "response_parsing"} <= set(view["timings_ms"])
 
 
+@pytest.mark.usefixtures("clean")
 def test_reasoning_is_not_added_to_total(monkeypatch):
     usage_data = {
         "prompt_tokens": 5,
@@ -225,3 +243,125 @@ def test_reasoning_is_not_added_to_total(monkeypatch):
     finally:
         progress.bind(None)
     assert run.view()["qito"]["total"] == 12
+
+
+# ======================================================================
+# from test_qito_stage1_correction.py
+# ======================================================================
+from backend.qito import capabilities, errors
+
+
+def test_rate_limit_without_header_is_retryable_but_quota_is_not():
+    assert errors.classify(429).retryable
+    assert not errors.classify(429, "insufficient_quota").retryable
+
+
+def test_model_metadata_requires_exact_model_match():
+    import httpx
+
+    capabilities.reset()
+    try:
+        catalog = {
+            "data": [{
+                "id": "a/b",
+                "top_provider": {"max_completion_tokens": 100},
+            }]
+        }
+        assert capabilities.fetch_openrouter(
+            "https://example.test",
+            httpx.MockTransport(lambda _: httpx.Response(200, json=catalog)),
+        )
+        assert capabilities.metadata("https://example.test", "a/b")["max_output"] == 100
+        assert capabilities.metadata("https://example.test", "a/b:free") == {}
+    finally:
+        capabilities.reset()
+
+
+def test_unknown_token_ceiling_does_not_clamp():
+    assert capabilities.clamp(200_000, None) == 200_000
+    assert capabilities.clamp(200_000, 10_000) == 10_000
+
+
+# ======================================================================
+# from test_qito_engine_safety.py
+# ======================================================================
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from backend.qito.engine import QitoEngine
+from backend.qito.policies import QitoConfig
+
+
+def test_evidence_directory_rejects_parent_escape(tmp_path):
+    scan_dir = tmp_path / "scan"
+    scan_dir.mkdir()
+    outside = scan_dir / ".." / "outside" / "evidence"
+    workspace = SimpleNamespace(
+        scan_id="scan-1",
+        scan_dir=scan_dir,
+        resolve_path=lambda _: outside,
+    )
+    engine = QitoEngine(QitoConfig(evidence_dir="", telemetry=False))
+
+    with pytest.raises(ValueError, match="escapes"):
+        engine.evidence_directory_for(workspace)
+    assert not (tmp_path / "outside").exists()
+
+
+def test_compact_session_uses_registered_or_injected_compactor():
+    engine = QitoEngine(QitoConfig(telemetry=True))
+
+    async def compact(session, **kwargs):
+        return session == "test-session" and kwargs["force"]
+
+    result = asyncio.run(engine.compact_session("test-session", model="model",
+                                               force=True, compactor=compact))
+
+    assert result is True
+    assert engine.telemetry.compactions_applied == 1
+
+
+# ======================================================================
+# from test_qito_provider_lock.py
+# ======================================================================
+from types import SimpleNamespace
+
+import pytest
+
+from backend.ai import budget
+from backend.qito.gateway import execute
+
+
+@pytest.mark.parametrize("provider", ["gemini", "meta", "openrouter"])
+def test_no_cross_provider(monkeypatch, provider):
+    monkeypatch.setenv("LLM_FALLBACK", "gemini" if provider != "gemini" else "meta")
+    calls = []
+
+    def send(name, *args, **kwargs):
+        calls.append(name)
+        raise RuntimeError("failure")
+
+    noop = lambda *args: None
+    with pytest.raises(RuntimeError, match="failure"):
+        execute(
+            "prompt",
+            active_provider=lambda: provider,
+            run_provider=send,
+            supports_vision=lambda _: True,
+            is_production=lambda: False,
+            providers=("gemini", "meta", "openrouter"),
+            budget=SimpleNamespace(reserve=noop),
+            diagnostics=SimpleNamespace(current_task=lambda: "test", model_error=noop),
+            progress=SimpleNamespace(check=noop),
+        )
+    assert calls == [provider]
+
+
+def test_no_cumulative_budget(monkeypatch):
+    monkeypatch.setenv("RESUME_TIME_BUDGET_SECONDS", "1")
+    monkeypatch.setenv("RESUME_MAX_MODEL_CALLS", "1")
+    assert budget.available(100_000)
+    assert budget.call_timeout(60) == 60
+    assert budget.remaining_seconds() == float("inf")
