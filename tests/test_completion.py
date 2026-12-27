@@ -1,3 +1,6 @@
+# ======================================================================
+# from test_step1_completion.py
+# ======================================================================
 """Step 1 completion: merging, scheduling, gates, usage, artifacts and cancellation."""
 import json
 import threading
@@ -17,12 +20,12 @@ from backend.qito import capabilities, errors, scheduler
 from backend.qito.resume_context import optimize_prompt
 from backend.qito.semantic_context import shortlist
 from tests.fake_model import data_of, fake_analyze, task_of
-from tests.test_stage2_matching import candidate  # noqa: F401
-from tests.test_stage3_writing import app_data  # noqa: F401
-from tests.test_stage6_api import app, browser_factory, generate  # noqa: F401
+from tests.test_matching import candidate  # noqa: F401
+from tests.test_writing import app_data  # noqa: F401
+from tests.test_api import app, browser_factory, generate  # noqa: F401
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture()
 def clean():
     scheduler.reset()
     capabilities.reset()
@@ -58,6 +61,7 @@ def line(text):
     return {"text": text, "evidence_ids": ["e"]}
 
 
+@pytest.mark.usefixtures("clean")
 def test_each_worker_contributes_only_what_it_was_asked_for():
     merged = resume_writer.merge_answers([
         (wanted(headline=True, summary=True),
@@ -76,12 +80,14 @@ def test_each_worker_contributes_only_what_it_was_asked_for():
     assert set(merged) == {"headline", "summary", "projects"}
 
 
+@pytest.mark.usefixtures("clean")
 def test_empty_answers_add_nothing():
     asked = wanted(headline=True, summary=True, bullets=["p"], achievements=["a"])
     assert resume_writer.merge_answers([(asked, {}), (asked, {
         "headline": {"text": "  "}, "projects": [], "achievements": []})]) == {}
 
 
+@pytest.mark.usefixtures("clean")
 def test_one_failed_part_keeps_the_others(monkeypatch):
     snapshot = SimpleNamespace()
     groups = [wanted(headline=True), wanted(bullets=["p"])]
@@ -128,6 +134,7 @@ def work(position, start, end, text="Wrote Python services", **more):
             "responsibilities": text, **more}
 
 
+@pytest.mark.usefixtures("clean")
 @pytest.mark.parametrize("snapshot,level", [
     (person(), "fresher"),
     (person(profile={"professional_title": "Student"}, education=[{"end_date": "2099"}]),
@@ -146,6 +153,7 @@ def test_level_comes_from_the_candidate(snapshot, level):
     assert resume_writer.candidate_level(target(), snapshot) == level
 
 
+@pytest.mark.usefixtures("clean")
 def test_other_wording_is_not_a_career_change():
     job = work("Server Programmer", "2019-01", "2023-12", "Wrote services in Django")
     snapshot = person([job])
@@ -158,6 +166,7 @@ def test_other_wording_is_not_a_career_change():
 
 # ------------------------------------------------------------------ T04 / B02
 
+@pytest.mark.usefixtures("clean")
 def test_nested_and_simultaneous_work_stays_inside_the_bound(monkeypatch):
     monkeypatch.setattr(scheduler, "MAX_WORKERS", 4)
     names, results = set(), []
@@ -190,12 +199,14 @@ def test_nested_and_simultaneous_work_stays_inside_the_bound(monkeypatch):
     assert results == [27] * 6 and seen[0] <= 4 and settle()
 
 
+@pytest.mark.usefixtures("clean")
 def test_independent_jobs_run_together():
     gate = threading.Barrier(5, timeout=5)
     outcomes = scheduler.run_all({str(n): gate.wait for n in range(5)})
     assert all(o.ok for o in outcomes.values())
 
 
+@pytest.mark.usefixtures("clean")
 def test_one_helper_is_started_per_job(monkeypatch):
     started = []
     real = threading.Thread.start
@@ -210,6 +221,7 @@ def test_one_helper_is_started_per_job(monkeypatch):
     assert len(started) <= 2 and settle()
 
 
+@pytest.mark.usefixtures("clean")
 def test_blocking_calls_are_bounded_and_queued_ones_can_be_canceled(monkeypatch):
     monkeypatch.setattr(scheduler, "MAX_WORKERS", 1)
     run, release, sent = bound(), threading.Event(), []
@@ -223,12 +235,14 @@ def test_blocking_calls_are_bounded_and_queued_ones_can_be_canceled(monkeypatch)
     assert settle() and not sent
 
 
+@pytest.mark.usefixtures("clean")
 def test_nested_blocking_calls_do_not_deadlock(monkeypatch):
     monkeypatch.setattr(scheduler, "MAX_WORKERS", 1)
     bound()
     assert scheduler.abandonable(lambda: scheduler.abandonable(lambda: 7)) == 7
 
 
+@pytest.mark.usefixtures("clean")
 def test_context_reaches_workers():
     with diagnostics.run(), diagnostics.task("hr_review"):
         outcomes = scheduler.run_all({"a": diagnostics.current_task,
@@ -238,6 +252,7 @@ def test_context_reaches_workers():
 
 # ------------------------------------------------------------------------ B07
 
+@pytest.mark.usefixtures("clean")
 def test_cooling_and_waiting_gates_are_not_evicted(monkeypatch):
     monkeypatch.setattr(scheduler, "_REGISTRY_SIZE", 2)
     cooling = scheduler.gate("p", "b", "cooling")
@@ -251,6 +266,7 @@ def test_cooling_and_waiting_gates_are_not_evicted(monkeypatch):
     assert len(scheduler._gates) <= 4
 
 
+@pytest.mark.usefixtures("clean")
 def test_a_held_gate_is_never_split_and_recovers(monkeypatch):
     monkeypatch.setattr(scheduler, "_REGISTRY_SIZE", 1)
     held = scheduler.gate("p", "b", "a")
@@ -263,6 +279,7 @@ def test_a_held_gate_is_never_split_and_recovers(monkeypatch):
     assert held.limit is None and held.waiting == 0
 
 
+@pytest.mark.usefixtures("clean")
 def test_no_dispatch_ceiling_before_a_provider_throttles():
     gate = scheduler.gate("p", "b", "m")
     gate.active = 1000
@@ -281,6 +298,7 @@ def client(monkeypatch, name, handler):
     return getattr(module, f"{name}_generate")
 
 
+@pytest.mark.usefixtures("clean")
 @pytest.mark.parametrize("name", ["meta", "openrouter"])
 @pytest.mark.parametrize("usage", [
     None, "n/a", [1], 5, {}, {"prompt_tokens": "9", "completion_tokens": -1},
@@ -295,6 +313,7 @@ def test_bad_usage_never_loses_a_good_answer(monkeypatch, name, usage):
     assert (row["input"], row["output"], row["total"], row["reasoning"]) == (None,) * 4
 
 
+@pytest.mark.usefixtures("clean")
 @pytest.mark.parametrize("name", ["meta", "openrouter"])
 def test_a_refused_request_still_reports_its_usage_once(monkeypatch, name):
     body = {"error": {"message": "bad order"},
@@ -308,6 +327,7 @@ def test_a_refused_request_still_reports_its_usage_once(monkeypatch, name):
     assert [(r["total"], r["reasoning"]) for r in rows] == [(6, 1)]
 
 
+@pytest.mark.usefixtures("clean")
 @pytest.mark.parametrize("name", ["meta", "openrouter"])
 @pytest.mark.parametrize("body", [[1], "text", {"choices": "x"}, {"choices": [None]}])
 def test_unexpected_shapes_are_contract_failures(monkeypatch, name, body):
@@ -329,6 +349,7 @@ def folder(tmp_path, monkeypatch):
     return tmp_path / "artifacts", [{"name": "resume", "html": source, "pdf": source}]
 
 
+@pytest.mark.usefixtures("clean")
 def test_pruning_never_raises_or_removes_the_commit(folder, monkeypatch):
     root, variants = folder
     ids = [artifacts.publish(variants)[0] for _ in range(artifacts.KEEP + 3)]
@@ -349,11 +370,13 @@ def test_pruning_never_raises_or_removes_the_commit(folder, monkeypatch):
     assert ids[0] in left and len(left) == artifacts.KEEP
 
 
+@pytest.mark.usefixtures("clean")
 def test_pruning_survives_an_unreadable_folder(folder, monkeypatch):
     monkeypatch.setattr(artifacts, "out_dir", lambda _: folder[0] / "missing")
     artifacts.prune(keep="x")
 
 
+@pytest.mark.usefixtures("clean")
 def test_concurrent_pruning_keeps_every_commit_intact(folder):
     root, variants = folder
     failures = []
@@ -376,6 +399,7 @@ def test_concurrent_pruning_keeps_every_commit_intact(folder):
     assert not failures and len(list(root.iterdir())) == artifacts.KEEP
 
 
+@pytest.mark.usefixtures("clean")
 def test_pipeline_succeeds_when_cleanup_fails(app, monkeypatch):  # noqa: F811
     def broken(*args, **kwargs):
         raise PermissionError("denied")
@@ -389,6 +413,7 @@ def test_pipeline_succeeds_when_cleanup_fails(app, monkeypatch):  # noqa: F811
 
 # ------------------------------------------------------------------ T01 / T02
 
+@pytest.mark.usefixtures("clean")
 @pytest.mark.parametrize("task", ["draft_audit", "draft_revision", "draft_decision"])
 def test_repeated_skill_descriptions_are_sent_once(task):
     prompt = compose(task, data={"note": "## Inputs\nx\n\n## Inputs\nx"})
@@ -400,6 +425,7 @@ def test_repeated_skill_descriptions_are_sent_once(task):
     assert data_of(result.prompt) == data_of(prompt)
 
 
+@pytest.mark.usefixtures("clean")
 @pytest.mark.parametrize("task", ["ats_review", "hr_review"])
 def test_distinct_instructions_are_untouched(task):
     prompt = compose(task, data={})
@@ -408,6 +434,7 @@ def test_distinct_instructions_are_untouched(task):
     assert before == after
 
 
+@pytest.mark.usefixtures("clean")
 def test_caller_text_is_never_rewritten():
     hostile = '<data>\n{\n  "a":    1,\n  "b":    [1, 2, 3, 4, 5, 6]\n}\n</data>\n## REQUEST\nx\nx'
     prompt = f"## TRUSTED INSTRUCTIONS\nTask: skill_match (version 1)\n\n## TASK\n{hostile}"
@@ -425,6 +452,7 @@ def rows():
 RELATED = {i: (i[0], []) for i in ("a.0", "b.0", "c.0")}
 
 
+@pytest.mark.usefixtures("clean")
 def test_close_meaning_evidence_is_kept_without_shared_words():
     asked = []
     reduced = shortlist(rows(), RELATED, lambda texts: asked.extend(texts) or {"b.0", "zz"})
@@ -432,11 +460,13 @@ def test_close_meaning_evidence_is_kept_without_shared_words():
     assert asked == ["Python", "Python service"]
 
 
+@pytest.mark.usefixtures("clean")
 def test_no_index_keeps_the_full_context():
     assert shortlist(rows(), RELATED, resume_optimizer._no_index) is None
     assert shortlist(rows(), RELATED, lambda texts: {"a.0", "b.0", "c.0"}) is None
 
 
+@pytest.mark.usefixtures("clean")
 def test_neighbours_use_the_existing_index(monkeypatch):
     collection = SimpleNamespace(count=lambda: 2,
                                  query=lambda query_texts, n_results: {"ids": [["x"], ["y"]]})
@@ -453,6 +483,7 @@ def artifacts_made():
     return [p for p in root.iterdir()] if root.is_dir() else []
 
 
+@pytest.mark.usefixtures("clean")
 @pytest.mark.parametrize("stage", ["job_intelligence", "evidence_matching", "resume_drafting",
                                    "ats_review", "final_review"])
 def test_cancel_at_a_model_stage_publishes_nothing(app, monkeypatch, stage):  # noqa: F811
@@ -470,6 +501,7 @@ def test_cancel_at_a_model_stage_publishes_nothing(app, monkeypatch, stage):  # 
     assert stage in seen and not artifacts_made()
 
 
+@pytest.mark.usefixtures("clean")
 @pytest.mark.parametrize("name", ["generate_pdfs", "publish"])
 def test_cancel_during_rendering_or_publication(app, monkeypatch, name):  # noqa: F811
     run, real = bound(), getattr(main, name)
@@ -485,6 +517,7 @@ def test_cancel_during_rendering_or_publication(app, monkeypatch, name):  # noqa
     assert not artifacts_made()
 
 
+@pytest.mark.usefixtures("clean")
 def test_cancel_after_the_commit_keeps_the_result(app, monkeypatch):  # noqa: F811
     run, real = bound(), main.prune
 
@@ -500,6 +533,7 @@ def test_cancel_after_the_commit_keeps_the_result(app, monkeypatch):  # noqa: F8
 
 # ------------------------------------------------------------------------ V07
 
+@pytest.mark.usefixtures("clean")
 @pytest.mark.parametrize("task", ["ats_review", "hr_review", "technical_review"])
 def test_one_failed_reviewer_keeps_the_others(app, monkeypatch, task):  # noqa: F811
     inner, kept = fake_analyze(), []
@@ -525,6 +559,7 @@ def test_one_failed_reviewer_keeps_the_others(app, monkeypatch, task):  # noqa: 
 
 # ------------------------------------------------------------------------ V04
 
+@pytest.mark.usefixtures("clean")
 @pytest.mark.parametrize("name", ["meta", "openrouter", "gemini"])
 def test_one_provider_and_model_through_a_whole_run(app, monkeypatch, name):  # noqa: F811
     inner, sent, hiccup = fake_analyze(), [], {"429": True, "json": True}

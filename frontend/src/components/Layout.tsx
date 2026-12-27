@@ -3,11 +3,14 @@ import { useEffect, useState } from "react";
 import { useApp } from "../context/AppContext";
 import Sidebar from "./Sidebar";
 import Header from "./Header";
+import DashboardHeader from "./DashboardHeader";
+import "../modules/dashboard/dashboard.css";
 import Content from "./Content";
 
 export default function Layout() {
   const { page } = useApp();
   const [menuOpen, setMenuOpen] = useState(false);
+  const redesigned = ["dashboard", "profile", "contact", "summary", "education", "skills", "experience"].includes(page);
 
   // Close the mobile drawer on Escape.
   useEffect(() => {
@@ -27,7 +30,7 @@ export default function Layout() {
   }, [page]);
 
   return (
-    <div className="app">
+    <div className="app" data-page={redesigned ? "dashboard" : page}>
       <Sidebar open={menuOpen} onNavigate={() => setMenuOpen(false)} />
 
       <div
@@ -38,7 +41,11 @@ export default function Layout() {
       />
 
       <div className="main">
-        <Header onMenu={() => setMenuOpen(true)} />
+        {redesigned ? (
+          <DashboardHeader onMenu={() => setMenuOpen(true)} />
+        ) : (
+          <Header onMenu={() => setMenuOpen(true)} />
+        )}
 
         <main className="content">
           <Content />

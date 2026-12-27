@@ -1,0 +1,81 @@
+/* Summary and Education pages (builds on pages.css). */
+.pg-grid[data-kind="summary"] { grid-template-columns: minmax(0, 807fr) minmax(0, 528fr); gap: 28px; }
+.pg-grid[data-kind="education"] { grid-template-columns: minmax(0, 890fr) minmax(0, 443fr); gap: 26px; }
+.pg-head:has(+ [data-kind="summary"]) { margin-bottom: 44px; }
+.pg-grid[data-kind="summary"] .pg-top { padding-bottom: 33px; }
+.pg-grid[data-kind="summary"] .pg-foot { padding-top: 19px; padding-bottom: 22px; }
+.pg-head:has(+ [data-kind="education"]) { margin-bottom: 25px; }
+.app.app:has(.pg-grid[data-kind="summary"]) .content { padding: 29px 19px 40px 33px; }
+.app.app:has(.pg-grid[data-kind="education"]) .content { padding: 17px 19px 40px 35px; }
+.pg-main { display: grid; gap: 21px; min-width: 0; }
+.pg-top { padding: 17px 26px 17px 23px; border-bottom: 1px solid var(--line-strong); }
+.pg-top .pg-cardhead > i, aside .pg-cardhead > i { background: linear-gradient(135deg, #5b21b6, #44219a); color: #fff; }
+.pg-foot.pg-foot--split { justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 13px 24px 16px; border-top: 1px solid var(--line-strong); }
+.pg-foot--split .btn { height: 45px; }
+.pg-foot--split .btn--secondary { background: none; padding: 0 29px; }
+.pg-ticks { display: grid; gap: 15px; margin: 18px 0 8px; list-style: none; font-size: 14px; }
+.pg-ticks li { display: flex; gap: 14px; align-items: flex-start; }
+.pg-ticks i { display: grid; place-items: center; flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--accent); color: #fff; }
+
+/* Summary */
+.pg-editor { margin: 23px 24px 0; }
+.pg-tools { display: flex; align-items: center; gap: 12px; height: 63px; padding: 0 13px; border: 1px solid var(--line-strong); border-bottom: 0; border-radius: 12px 12px 0 0; }
+.pg-tools > button:not(.btn) { display: grid; place-items: center; width: 40px; height: 40px; border: 0; background: none; color: var(--ink); }
+.pg-tools > button:disabled { cursor: not-allowed; opacity: .55; }
+.pg-tools .btn { margin-left: auto; border-color: var(--violet); background: var(--accent-soft); color: var(--ink); }
+.pg-editor textarea { display: block; width: 100%; height: 265px; resize: vertical; padding: 16px 19px; border: 1px solid var(--violet); border-radius: 12px; outline: 0; background: var(--canvas); color: var(--ink); font-size: 16px; line-height: 1.7; }
+.pg-editor textarea:focus { box-shadow: 0 0 0 3px var(--accent-soft); }
+.pg-meter { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 27px 24px 26px; font-size: 14px; color: var(--muted); }
+.pg-meter b { color: var(--ink); }
+.pg-meter .pg-bar { width: 226px; height: 13px; margin: 0 7px 0 auto; }
+.pg-meter[data-state="good"] .pg-bar div { background: #3ee6a0; }
+.pg-meter[data-state="good"] em { color: #3ee6a0; }
+.pg-meter[data-state="off"] .pg-bar div { background: #fbbf24; }
+.pg-meter[data-state="off"] em { color: #fbbf24; }
+.pg-meter em { font-style: normal; min-width: 86px; text-align: right; }
+.pg-tag { padding: 5px 13px; border: 1px solid var(--line-strong); border-radius: 9px; }
+.pg-grid[data-kind="summary"] .pg-checkcard { padding-bottom: 18px; }
+.pg-paper { margin-top: 20px; padding: 19px 21px 30px; border: 1px solid var(--accent-line); border-radius: 12px; overflow-wrap: anywhere; }
+.pg-paper h3 { margin: 0 0 10px; font-size: 18px; color: var(--violet); }
+.pg-paper p { font-size: 14.5px; line-height: 1.75; white-space: pre-line; }
+
+/* Education */
+.pg-grid[data-kind="education"] > aside { margin-top: -3px; gap: 17px; }
+.pg-grid[data-kind="education"] .pg-ticks { gap: 8px; margin: 12px 0 0; }
+.pg-edu { grid-template-columns: repeat(6, minmax(0, 1fr)); margin: 0; padding: 19px 26px 24px; column-gap: 34px; }
+.pg-edu > .pg-field { grid-column: span 3; }
+.pg-edu > .pg-field:nth-of-type(n + 5) { grid-column: span 2; }
+.pg-input input[type="month"]::-webkit-calendar-picker-indicator { opacity: 1; width: 16px; cursor: pointer; }
+.pg-count { margin-left: auto; align-self: center; font-size: 14px; }
+.pg-record { display: flex; gap: 25px; margin: 13px 25px; padding: 17px 16px; border: 1px solid var(--accent-line); border-radius: 12px; background: var(--surface-2); }
+.pg-record > i, .pg-stat i { display: grid; place-items: center; flex: none; width: 64px; height: 64px; border-radius: 10px; background: var(--accent-soft); color: var(--violet); }
+.pg-record > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.pg-record h3 { margin: 0; font-size: 17px; }
+.pg-record p { font-size: 14px; color: var(--ink-2); }
+.pg-meta { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 14px 0 12px; font-size: 13.5px; }
+.pg-meta span, .pg-cgpa { display: inline-flex; align-items: center; gap: 9px; }
+.pg-cgpa { padding: 4px 14px; border-radius: 8px; background: rgba(217,140,50,.18); color: #ffb454; font-weight: 700; font-size: 14px; }
+.pg-record .pg-acts { flex: none; display: flex; gap: 9px; align-items: flex-start; }
+.pg-acts > button { min-width: 34px; height: 34px; border: 1px solid var(--line-strong); border-radius: 8px; }
+.pg-none { padding: 26px; text-align: center; color: var(--muted); }
+.pg-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
+.pg-stat { display: flex; align-items: center; gap: 13px; min-width: 0; padding: 13px; border: 1px solid var(--line-strong); border-radius: 9px; font-size: 12.5px; }
+.pg-stat i { width: 47px; height: 47px; }
+.pg-stat[data-tone="amber"] i { background: rgba(217,140,50,.2); color: #ffc629; }
+.pg-stat b { display: block; font-size: 24px; line-height: 1.3; }
+.pg-grid[data-kind="education"] .pg-paper { margin-top: 15px; padding: 16px 17px; }
+.pg-grid[data-kind="education"] .pg-paper h3 { padding-bottom: 6px; border-bottom: 1px solid var(--violet); }
+.pg-paper article { padding-left: 17px; border-left: 6px solid var(--accent); font-size: 13.5px; }
+.pg-paper article + article { margin-top: 12px; }
+.pg-paper article strong { display: block; }
+@container (max-width: 980px) {
+  .pg-grid[data-kind] { grid-template-columns: minmax(0, 1fr); }
+  .pg-grid[data-kind="education"] > aside { margin-top: 0; }
+}
+@container (max-width: 560px) {
+  .pg-edu { grid-template-columns: minmax(0, 1fr); }
+  .pg-edu > .pg-field.pg-field { grid-column: auto; }
+  .pg-record { flex-wrap: wrap; margin: 12px; }
+  .pg-tools { gap: 2px; flex-wrap: wrap; height: auto; padding: 8px; }
+  .pg-meter .pg-bar { width: 100%; margin: 4px 0; }
+}

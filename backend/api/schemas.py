@@ -22,6 +22,7 @@ class ConfirmedResumeRequest(JobDescriptionRequest):
 
 
 class DefaultResumeRequest(BaseModel):
+    highlight: bool = True
     include_photo: bool = True
     profile_type: ProfileType = "fresher"
     # AI provider for this one request. None = use LLM_PROVIDER from .env.

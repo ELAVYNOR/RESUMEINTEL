@@ -18,6 +18,10 @@ export const saveSummary = async (data:any) => {
     return (await axios.put(API + "/summary/", data)).data;
 };
 
+export const improveSummary = async (text: string): Promise<string> => {
+    return (await axios.post(API + "/ai/improve-summary", { text })).data.summary;
+};
+
 // ---- profile photo (PNG or JPG, up to 5 MB) ----
 export const uploadPhoto = async (file: File) => {
     const form = new FormData();

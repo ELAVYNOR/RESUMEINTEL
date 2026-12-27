@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { FileText, LogOut } from "lucide-react";
+import { ChevronRight, FileText, Layers, LogOut } from "lucide-react";
 
 import { useApp } from "../context/AppContext";
 import { useAuth } from "./AuthGate";
@@ -42,7 +42,7 @@ export default function Sidebar({ open, onNavigate }: Props) {
     <aside className="sidebar" data-open={open} aria-label="Main navigation">
       <div className="sidebar__brand">
         <span className="brand-mark">
-          <FileText size={20} />
+          {["dashboard", "profile", "contact", "summary", "education", "skills", "experience"].includes(page) ? <Layers size={22} /> : <FileText size={20} />}
         </span>
 
         <div>
@@ -80,7 +80,13 @@ export default function Sidebar({ open, onNavigate }: Props) {
       </nav>
 
       <div className="sidebar__foot">
-        <div className="user-chip">
+        <div
+          className="user-chip"
+          role="button"
+          tabIndex={0}
+          onClick={() => setPage("profile")}
+          onKeyDown={(event) => event.key === "Enter" && setPage("profile")}
+        >
           <span className="avatar">
             {initials(profile?.first_name, profile?.last_name)}
           </span>
@@ -93,6 +99,7 @@ export default function Sidebar({ open, onNavigate }: Props) {
               {profile?.professional_title || "Add your title in Profile"}
             </div>
           </div>
+          <ChevronRight size={16} className="user-chip__go" />
         </div>
 
         {mode === "production" && user && (

@@ -184,7 +184,31 @@
 
             <div class="project-links">
                 {% if project.github %}
-                <a href="{{ project.github }}" class="project-link">GitHub</a>
+                <a href="{{ project.github }}" class="project-link">
+                    <svg class="project-icon" viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="M12 2C6.48 2 2 6.48 2 12c0
+                            4.42 2.87 8.17 6.84 9.49.5.09
+                            .66-.22.66-.49 0-.24-.01-.87-.01-1.7
+                            -2.78.6-3.37-1.34-3.37-1.34-.45-1.16
+                            -1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61
+                            1 .07 1.53 1.03 1.53 1.03.9 1.53 2.34
+                            1.09 2.91.83.09-.65.35-1.09.63-1.34
+                            -2.22-.25-4.55-1.11-4.55-4.94
+                            0-1.09.39-1.98 1.03-2.68-.1-.25
+                            -.45-1.27.1-2.65 0 0 .84-.27 2.75
+                            1.02A9.56 9.56 0 0 1 12 6.84c.85 0
+                            1.71.11 2.51.33 1.91-1.29 2.75-1.02
+                            2.75-1.02.55 1.38.2 2.4.1 2.65
+                            .64.7 1.03 1.59 1.03 2.68
+                            0 3.84-2.34 4.69-4.57 4.94
+                            .36.31.68.92.68 1.85 0 1.34-.01
+                            2.42-.01 2.75 0 .27.18.59.67.49
+                            A10.01 10.01 0 0 0 22 12
+                            C22 6.48 17.52 2 12 2z">
+                        </path>
+                    </svg>
+                    GitHub
+                </a>
                 {% endif %}
 
                 {% if project.github and project.live_demo and project.live_demo != project.github %}
@@ -245,8 +269,7 @@
         </div>
 
         <div class="row">
-            <span>{{ edu.college }}{% if edu.location %}, {{ edu.location }}{% endif %}{% if edu.university %} | {{ edu.university }}{% endif %}</span>
-            {% if edu.cgpa %}<span class="dates">CGPA: {{ edu.cgpa }}</span>{% endif %}
+            <span>{{ edu.college or '' }}{% if edu.cgpa or edu.cgpa == 0 %}{% if edu.college %}, {% endif %}<span class="cgpa">CGPA: {{ edu.cgpa }}</span>{% endif %}{% if edu.location %}{% if edu.college or edu.cgpa or edu.cgpa == 0 %}, {% endif %}{{ edu.location }}{% endif %}{% if edu.university %} | {{ edu.university }}{% endif %}</span>
         </div>
 
     </div>
@@ -268,7 +291,11 @@
 
     {% for cert in certifications %}
     <div class="row cert">
-        <span><strong>{% if cert.link %}<a href="{{ cert.link }}">{{ cert.title }}</a>{% else %}{{ cert.title }}{% endif %}</strong>{% if cert.issuer %} - {{ cert.issuer | trim }}{% endif %}</span>
+        {% set issuer = (cert.issuer or '') | trim %}
+        <span>
+            <strong>{% if cert.link and not issuer %}<a href="{{ cert.link }}">{{ cert.title }}</a>{% else %}{{ cert.title }}{% endif %}</strong>
+            {%- if issuer %} - {% if cert.link %}<a href="{{ cert.link }}">{{ issuer }}</a>{% else %}{{ issuer }}{% endif %}{% endif %}
+        </span>
         {% if cert.issue_date %}<span class="dates">{{ cert.issue_date[:7] | month_year }}</span>{% endif %}
     </div>
     {% endfor %}
