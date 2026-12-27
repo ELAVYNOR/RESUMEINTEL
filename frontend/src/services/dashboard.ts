@@ -24,6 +24,12 @@ export async function getDashboard() {
 
 export type HistoryItem = {
   id: string;
+  mode?: string;
+  profile_type?: string;
+  skills?: string[];
+  names?: Record<string, string>;
+  photo_html?: string | null;
+  photo_pdf?: string | null;
   title: string;
   created: string;
   html: string | null;
@@ -37,3 +43,9 @@ export const getHistory = async (): Promise<HistoryItem[]> => {
 
 export const deleteHistory = async (id: string) =>
   (await axios.delete(`${API}/generate/history/${encodeURIComponent(id)}`)).data;
+
+export const deleteResumeVersion = async (id: string, variant: string) =>
+  (await axios.delete(`${API}/generate/history/${encodeURIComponent(id)}`, { params: { variant } })).data;
+
+export const renameResume = async (id: string, variant: string, title: string) =>
+  (await axios.patch(`${API}/generate/history/${encodeURIComponent(id)}`, { variant, title })).data;

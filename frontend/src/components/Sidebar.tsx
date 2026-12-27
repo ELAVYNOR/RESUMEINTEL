@@ -4,6 +4,8 @@ import { ChevronRight, FileText, Layers, LogOut } from "lucide-react";
 import { useApp } from "../context/AppContext";
 import { useAuth } from "./AuthGate";
 import { getProfile } from "../services/personal";
+import { getHistory } from "../services/dashboard";
+import { LIBRARY_CHANGED, toCards } from "../utils/library";
 import { initials } from "../utils/format";
 import { NAV_GROUPS } from "./nav";
 
@@ -34,6 +36,27 @@ export default function Sidebar({ open, onNavigate }: Props) {
     };
   }, [page]);
 
+  const [saved, setSaved] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    const count = () => {
+      getHistory()
+        .then((items) => {
+          if (!cancelled) setSaved(toCards(items).length);
+        })
+        .catch(() => {
+          /* the sidebar works without history */
+        });
+    };
+    count();
+    window.addEventListener(LIBRARY_CHANGED, count);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(LIBRARY_CHANGED, count);
+    };
+  }, [page]);
+
   const fullName = [profile?.first_name, profile?.last_name]
     .filter(Boolean)
     .join(" ");
@@ -42,7 +65,7 @@ export default function Sidebar({ open, onNavigate }: Props) {
     <aside className="sidebar" data-open={open} aria-label="Main navigation">
       <div className="sidebar__brand">
         <span className="brand-mark">
-          {["dashboard", "profile", "contact", "summary", "education", "skills", "experience", "projects", "certifications", "achievements", "resume"].includes(page) ? <Layers size={22} /> : <FileText size={20} />}
+          {["dashboard", "profile", "contact", "summary", "education", "skills", "experience", "projects", "certifications", "achievements", "resume", "resumes"].includes(page) ? <Layers size={22} /> : <FileText size={20} />}
         </span>
 
         <div>
@@ -72,6 +95,9 @@ export default function Sidebar({ open, onNavigate }: Props) {
                 >
                   <Icon size={18} />
                   {item.title}
+                  {item.value === "resumes" && saved > 0 && (
+                    <span className="nav-count">{saved}</span>
+                  )}
                 </button>
               );
             })}

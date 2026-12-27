@@ -519,13 +519,13 @@ def test_cancel_during_rendering_or_publication(app, monkeypatch, name):  # noqa
 
 @pytest.mark.usefixtures("clean")
 def test_cancel_after_the_commit_keeps_the_result(app, monkeypatch):  # noqa: F811
-    run, real = bound(), main.prune
+    run, real = bound(), main.history.record
 
-    def prune(**kwargs):
+    def record(*args, **kwargs):
         run.request_cancel()
-        real(**kwargs)
+        real(*args, **kwargs)
 
-    monkeypatch.setattr(main, "prune", prune)
+    monkeypatch.setattr(main.history, "record", record)
     result = generate()
     run.finish("optimized", result=result)
     assert run.status == "optimized" and PdfReader(result["pdf"]).pages

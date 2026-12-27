@@ -195,7 +195,9 @@ def calls_made() -> int:
 def tokens_used() -> int:
     current = _run.get()
     items = current["usage"] if current else []
-    return sum((u.get("input") or 0) + (u.get("output") or 0) for u in items)
+    # Some providers report thinking tokens only in the total.
+    return sum(max(u.get("total") or 0, (u.get("input") or 0) + (u.get("output") or 0))
+               for u in items)
 
 
 def cache_hit(cache: str) -> None:

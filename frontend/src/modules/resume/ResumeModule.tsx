@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import axios from "axios";
 import {
   AlignLeft, ArrowRight, Box, Briefcase, Check, CircleCheck, CircleMinus, CodeXml,
-  Cloud, Database, Download, FileText, Info, KeyRound, Layers, Pencil, RefreshCw, Sparkles, Star,
+  Cloud, Database, Download, FileText, Folder, Info, KeyRound, Layers, Pencil, RefreshCw, Sparkles, Star,
   Trophy, TriangleAlert, Type, User,
 } from "lucide-react";
 
@@ -31,6 +31,8 @@ import ResumePreview from "../../components/ResumePreview";
 import RecruiterCheck from "../../components/RecruiterCheck";
 import "./generator.css";
 import { useToast } from "../../context/ToastContext";
+import { useApp } from "../../context/AppContext";
+import { LIBRARY_CHANGED } from "../../utils/library";
 
 const ROLE_SUGGESTIONS = [
   "Software Engineer",
@@ -96,6 +98,7 @@ function scoreTone(value: number): "ok" | "accent" | "danger" {
 
 export default function ResumeModule() {
   const toast = useToast();
+  const app = useApp();
   const [jobDescription, setJobDescription] = useState("");
   const [result, setResult] = useState<any>(null);
   const [loading, setLoading] = useState(false);
@@ -221,6 +224,7 @@ export default function ResumeModule() {
             setStale(false);
             setVersion((value) => value + 1);
             toast.success("Resume generated.");
+            window.dispatchEvent(new Event(LIBRARY_CHANGED));
           } else if (view.status === "canceled") {
             toast.info("Generation canceled.");
           } else {
@@ -608,6 +612,22 @@ export default function ResumeModule() {
           </section>
 
           <ReviewPanel result={result} />
+
+          {result.saved !== false && [
+            { label: "Without Photo", file: result.pdf },
+            { label: "With Photo", file: result.photo_pdf },
+          ].filter((item) => item.file).map((item) => (
+            <section className="pg-card gen-saved" key={item.label}>
+              <CircleCheck size={40} />
+              <div>
+                <strong>Resume ({item.label}) Generated Successfully!</strong>
+                <p>The resume has been saved to My Resumes ({item.label}).</p>
+              </div>
+              <Button variant="secondary" icon={<Folder size={16} />} onClick={() => app.setPage("resumes")}>
+                View in Resumes
+              </Button>
+            </section>
+          ))}
 
           <div className="gen-row gen-row--3">
             <section className="pg-card">

@@ -232,7 +232,7 @@ export default function DashboardModule() {
 
         <section className="dx-card">
           <header><h2><FileText size={20} /> Recent Resumes</h2>
-            <button type="button" className="dx-link" onClick={() => setPage("resume")}>View All <ArrowRight size={14} /></button>
+            <button type="button" className="dx-link" onClick={() => setPage("resumes")}>View All <ArrowRight size={14} /></button>
           </header>
           {history.length === 0 ? (
             <div className="dx-empty"><i><FileText size={20} /></i><b>No resumes yet</b><span>Your generated resumes will appear here.</span>

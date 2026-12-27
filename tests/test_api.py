@@ -138,6 +138,39 @@ def test_history_seeds_published_artifacts_and_records_latest(tmp_path, monkeypa
     assert client.get("/generate/history").json()[0]["id"] == "0123456789abcdef"
 
 
+def test_resumes_are_kept_and_versions_deleted_separately(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APP_MODE", "local")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    ident = "0123456789abcdef"
+    base = Path("generated/artifacts") / ident
+    for kind in ("html", "pdf"):
+        (base / kind).mkdir(parents=True)
+        for name in ("resume", "resume_photo"):
+            (base / kind / f"{name}.{kind}").write_text("x", encoding="utf-8")
+    app = FastAPI()
+    app.include_router(history.router)
+    client = TestClient(app)
+    history.record(ident, "Default", mode="default", profile_type="fresher", skills=["Python"])
+    for number in range(150):
+        history.record(f"{number:016x}", "Other")
+    url = f"/generate/history/{ident}"
+    find = lambda: next((item for item in client.get("/generate/history").json()
+                         if item["id"] == ident), None)
+    assert len(client.get("/generate/history").json()) == 151
+    assert find()["photo_pdf"].endswith("resume_photo.pdf")
+
+    assert client.patch(url, json={"title": "Mine", "variant": "resume_photo"}).status_code == 200
+    assert find()["names"] == {"resume_photo": "Mine"}
+    assert client.patch(url, json={"title": "   "}).status_code == 422
+    assert client.delete(url, params={"variant": "other"}).status_code == 404
+
+    client.delete(url, params={"variant": "resume"})
+    assert find()["pdf"] is None and find()["photo_pdf"]
+    client.delete(url, params={"variant": "resume_photo"})
+    assert find() is None and not base.exists()
+
+
 def test_history_rejects_invalid_ids(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("APP_MODE", "local")

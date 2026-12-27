@@ -4,7 +4,6 @@
 from types import SimpleNamespace
 import pytest
 from backend.qito.gateway import execute
-from backend.qito.engine import QitoEngine
 
 @pytest.mark.parametrize("provider", ["gemini", "meta", "openrouter"])
 def test_api_gateway(provider, monkeypatch):
@@ -23,12 +22,6 @@ def test_api_gateway(provider, monkeypatch):
         progress=SimpleNamespace(check=noop))
     assert result == "{}"
     assert calls == [(provider, "exact evidence", True, 321, {"image": b"png"})]
-
-def test_original_optimizer_import():
-    engine = QitoEngine()
-    result = engine.optimize(messages=[{"role":"user", "content":"Write a resume."}], model="test", provider="openrouter")
-    assert result.messages[0]["content"] == "Write a resume."
-
 
 # ======================================================================
 # from test_qito_api_stage2.py

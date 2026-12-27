@@ -11,7 +11,8 @@ export type Page =
   | "projects"
   | "certifications"
   | "achievements"
-  | "resume";
+  | "resume"
+  | "resumes";
 
 interface AppContextType {
   page: Page;
